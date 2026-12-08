@@ -1,0 +1,47 @@
+{
+  "cwd": "__HOME__/code/lantern",
+  "scratchpad_dir": "/tmp/example-scratchpad",
+  "effort": { "level": "medium" },
+  "session_name": "example session",
+  "model": { "id": "claude-sonnet-5-5", "display_name": "Sonnet" },
+  "workspace": {
+    "current_dir": "__HOME__/code/lantern",
+    "project_dir": "__HOME__/code/lantern",
+    "added_dirs": [],
+    "repo": { "host": "git.example.invalid", "owner": "example-owner", "name": "example-repo" }
+  },
+  "version": "2.1.334",
+  "output_style": { "name": "default" },
+  "cost": { "total_cost_usd": 2.5, "total_duration_ms": 900000, "total_api_duration_ms": 120000, "total_lines_added": 42, "total_lines_removed": 7 },
+  "context_window": {
+    "total_input_tokens": 64000,
+    "total_output_tokens": 3000,
+    "context_window_size": 200000,
+    "current_usage": { "input_tokens": 3000, "output_tokens": 3000, "cache_creation_input_tokens": 6000, "cache_read_input_tokens": 55000 },
+    "used_percentage": 32,
+    "remaining_percentage": 68
+  },
+  "exceeds_200k_tokens": false,
+  "prompt_cache": {
+    "warm": true,
+    "caching_observed": true,
+    "ttl": "5m",
+    "expires_at": 1762000300,
+    "requests": 12,
+    "misses": 1,
+    "expected_rebuilds": 0,
+    "hit_ratio": 0.9,
+    "cache_write_tokens": 6000,
+    "miss_recache_tokens": 0,
+    "last_miss_at": null,
+    "last_miss_cause": null,
+    "miss_causes": {},
+    "recache_tokens_if_cold": 64000
+  },
+  "fast_mode": false,
+  "thinking": { "enabled": true },
+  "rate_limits": {
+    "five_hour": { "used_percentage": 12.6, "resets_at": 1762003600 },
+    "seven_day": { "used_percentage": 30, "resets_at": 1762300000 }
+  }
+}

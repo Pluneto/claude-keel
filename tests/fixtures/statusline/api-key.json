@@ -1,0 +1,20 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000002",
+  "transcript_path": "/work/transcripts/00000000-0000-4000-8000-000000000002.jsonl",
+  "cwd": "/work/example-app",
+  "model": { "id": "claude-sonnet-5-5", "display_name": "Sonnet" },
+  "workspace": { "current_dir": "/work/example-app", "project_dir": "/work/example-app", "added_dirs": [] },
+  "version": "2.1.334",
+  "output_style": { "name": "default" },
+  "cost": { "total_cost_usd": 0.4, "total_duration_ms": 120000, "total_api_duration_ms": 20000, "total_lines_added": 4, "total_lines_removed": 1 },
+  "context_window": {
+    "total_input_tokens": 24000,
+    "total_output_tokens": 300,
+    "context_window_size": 200000,
+    "used_percentage": 12,
+    "remaining_percentage": 88,
+    "current_usage": { "input_tokens": 1000, "output_tokens": 300, "cache_creation_input_tokens": 3000, "cache_read_input_tokens": 20000 }
+  },
+  "exceeds_200k_tokens": false,
+  "thinking": { "enabled": false }
+}

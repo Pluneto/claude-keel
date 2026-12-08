@@ -1,0 +1,38 @@
+#!/bin/bash
+set -u
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root" || exit 1
+
+shell=/bin/bash
+failed=0
+count=0
+
+echo "Shell tests with $shell: $("$shell" --version | head -n 1)"
+while IFS= read -r t; do
+  [ -n "$t" ] || continue
+  count=$((count + 1))
+  if "$shell" "$t"; then
+    echo "PASS $t"
+  else
+    echo "FAIL $t"
+    failed=$((failed + 1))
+  fi
+done <<EOF
+$(find tests -type f -name 'test_*.sh' | sort)
+EOF
+
+echo "Python tests with $(python3 --version 2>&1)"
+count=$((count + 1))
+if python3 -m unittest discover -s tests -p 'test_*.py'; then
+  echo "PASS python unittest"
+else
+  echo "FAIL python unittest"
+  failed=$((failed + 1))
+fi
+
+if [ "$failed" -ne 0 ]; then
+  echo "$failed of $count test groups failed"
+  exit 1
+fi
+echo "All $count test groups passed"

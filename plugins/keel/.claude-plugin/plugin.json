@@ -1,0 +1,37 @@
+{
+  "name": "keel",
+  "version": "1.0.0",
+  "description": "Status line with context and usage-limit meters, a compaction helper and a pin library, each switched on or off on its own",
+  "author": {
+    "name": "Pluneto"
+  },
+  "homepage": "https://github.com/Pluneto/claude-keel",
+  "repository": "https://github.com/Pluneto/claude-keel",
+  "license": "MIT",
+  "keywords": ["statusline", "compaction", "pins", "custom-instructions"],
+  "userConfig": {
+    "statusline": {
+      "type": "boolean",
+      "title": "Status line",
+      "description": "Show keel's status line: model, folder, branch, context bar and usage-limit meters",
+      "default": true
+    },
+    "compaction": {
+      "type": "boolean",
+      "title": "Compaction helper",
+      "description": "Nudge Claude to save its state and compact before auto-compact cuts in",
+      "default": true
+    },
+    "pins": {
+      "type": "boolean",
+      "title": "Pins",
+      "description": "Inject your default pins and the pins you switch on with #pin, also after compaction",
+      "default": true
+    },
+    "nudge_tokens": {
+      "type": "number",
+      "title": "Compaction nudge (tokens)",
+      "description": "0 or empty: nudge at whichever comes first, 75% of the auto-compact window or 40K tokens before it. 1 or more: nudge at that many context tokens"
+    }
+  }
+}

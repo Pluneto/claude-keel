@@ -1,0 +1,88 @@
+#!/bin/bash
+
+E=$(printf '\033')
+US=$(printf '\037')
+
+hint() {
+  printf '%s\n' "${E}[2mkeel: $1${E}[0m"
+  exit 0
+}
+
+config=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
+while [ "${config%/}" != "$config" ] && [ "$config" != "/" ]; do
+  config=${config%/}
+done
+remover="$config/keel/remove.sh"
+case $remover in
+  *[!A-Za-z0-9_./-]*) remover="'$(printf '%s' "$remover" | sed "s/'/'\\\\''/g")'" ;;
+  "$HOME"/*) remover='~'/"${remover#"$HOME"/}" ;;
+esac
+
+IFS= read -r -d '' input
+command -v jq >/dev/null 2>&1 || hint "install jq to see keel's status line (brew install jq, or sudo apt install jq)"
+
+PARSE='def parse: if . == "" then null else (try fromjson catch "broken") end;
+  def keel_entry: if type == "object" and (.enabledPlugins | type) == "object" and (.enabledPlugins | has("keel@keel"))
+    then .enabledPlugins["keel@keel"] | tostring else "unset" end;'
+
+file_arg() {
+  if [ -f "$2" ]; then
+    args+=(--rawfile "$1" "$2")
+  else
+    args+=(--arg "$1" "")
+  fi
+}
+
+registry="$config/plugins/installed_plugins.json"
+args=()
+file_arg user "$config/settings.json"
+file_arg registry "$registry"
+
+found=$(jq -n -r --arg in "$input" "${args[@]}" "$PARSE"'
+  ($user | parse) as $u
+  | ($registry | parse) as $r
+  | ($in | try fromjson catch {}) as $i
+  | (try ($i.workspace.project_dir // $i.cwd // "") catch "" | tostring) as $proj
+  | (try ($u | getpath(["pluginConfigs", "keel@keel", "options", "statusline"])) catch null) as $opt
+  | (try ($u | getpath(["statusLine", "padding"])) catch null) as $pad
+  | (if $r == null then "missing"
+     elif ($r | type) != "object" then "broken"
+     else (try ((($r.plugins // {})["keel@keel"] // []) as $all
+             | [($all[] | select(.scope == "local" and .projectPath == $proj)),
+                ($all[] | select(.scope == "project" and .projectPath == $proj)),
+                ($all[] | select(.scope == "user"))]
+             | .[0].installPath // "missing")
+           catch "broken") end) as $path
+  | [ ($u | keel_entry),
+      (if $opt == false or $opt == "false" then "off" else "on" end),
+      (if ($pad | type) == "number" and $pad >= 0 and $pad == ($pad | floor) then [$pad, 9999] | min | floor | tostring else "0" end),
+      ($path | tostring),
+      $proj
+    ] | join("\u001f")' 2>/dev/null) || hint "could not read the status data; restart Claude Code"
+
+IFS=$US read -r enabled option padding path project <<EOF
+$found
+EOF
+
+if [ -n "$project" ] && { [ -f "$project/.claude/settings.json" ] || [ -f "$project/.claude/settings.local.json" ]; }; then
+  args=()
+  file_arg shared "$project/.claude/settings.json"
+  file_arg local "$project/.claude/settings.local.json"
+  override=$(jq -n -r "${args[@]}" "$PARSE"'
+    [$shared, $local | parse | keel_entry | select(. != "unset")] | last // "unset"' 2>/dev/null) || override="unset"
+  [ "$override" != unset ] && enabled=$override
+fi
+
+case $path in
+  broken) hint "can't read $registry; restart Claude Code, or reinstall keel: claude plugin install keel@keel" ;;
+  missing|"") hint "the keel plugin is not installed; reinstall it, or run $remover to remove its status line" ;;
+esac
+[ "$enabled" = "true" ] || hint "keel is disabled; enable it with claude plugin enable keel@keel, or run $remover to remove its status line"
+[ "$option" = "on" ] || hint "keel's status line is off; turn it on in /config, or run /keel:remove"
+renderer="$path/scripts/render-statusline.sh"
+[ -f "$renderer" ] || hint "keel's installed files are missing; reinstall: claude plugin install keel@keel"
+
+if ! out=$(printf '%s' "$input" | /bin/bash "$renderer" "$padding" 2>/dev/null) || [ -z "$out" ]; then
+  hint "the status line failed; run /keel:setup again"
+fi
+printf '%s\n' "$out"

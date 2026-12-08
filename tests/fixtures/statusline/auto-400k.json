@@ -1,0 +1,38 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000002",
+  "transcript_path": "/work/transcripts/00000000-0000-4000-8000-000000000002.jsonl",
+  "cwd": "/work/example-app/.claude/worktrees/feature-x",
+  "model": { "id": "claude-opus-5-5", "display_name": "Opus 5.5" },
+  "workspace": {
+    "current_dir": "/work/example-app/.claude/worktrees/feature-x",
+    "project_dir": "/work/example-app",
+    "added_dirs": [],
+    "git_worktree": "feature-x"
+  },
+  "worktree": {
+    "name": "feature-x",
+    "path": "/work/example-app/.claude/worktrees/feature-x",
+    "branch": "worktree-feature-x",
+    "original_cwd": "/work/example-app",
+    "original_branch": "main"
+  },
+  "version": "2.1.339",
+  "output_style": { "name": "default" },
+  "cost": { "total_cost_usd": 1.25, "total_duration_ms": 600000, "total_api_duration_ms": 90000, "total_lines_added": 120, "total_lines_removed": 30 },
+  "context_window": {
+    "total_input_tokens": 100000,
+    "total_output_tokens": 1200,
+    "context_window_size": 1000000,
+    "used_percentage": 25,
+    "remaining_percentage": 75,
+    "current_usage": { "input_tokens": 2000, "output_tokens": 1200, "cache_creation_input_tokens": 3000, "cache_read_input_tokens": 95000 }
+  },
+  "exceeds_200k_tokens": false,
+  "fast_mode": false,
+  "effort": { "level": "high" },
+  "thinking": { "enabled": true },
+  "rate_limits": {
+    "five_hour": { "used_percentage": 23.5, "resets_at": 1762007830 },
+    "seven_day": { "used_percentage": 41.2, "resets_at": 1762274000 }
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "name": "keel",
+  "description": "keel: a status line with context and usage-limit meters, a compaction helper and a pin library for Claude Code",
+  "owner": {
+    "name": "Pluneto"
+  },
+  "plugins": [
+    {
+      "name": "keel",
+      "source": "./plugins/keel",
+      "description": "Status line with context and usage-limit meters, a compaction helper and a pin library, each switched on or off on its own"
+    }
+  ]
+}

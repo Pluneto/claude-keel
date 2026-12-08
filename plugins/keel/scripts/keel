@@ -1,0 +1,1889 @@
+#!/bin/bash
+set -u
+
+KEEL_ID="keel@keel"
+KEEL_MIN_CLAUDE="2.1.292"
+KEEL_STATE_VERSION=2
+KEEL_KEYS='["statusLine","autoCompactWindow"]'
+KEEL_HOME_FILES="statusline remove.sh claude-tmux"
+KEEL_LOCK_SECONDS=10
+KEEL_ALIAS_MARK="# added by keel setup; /keel:remove deletes this line"
+KEEL_REFRESH=60
+KEEL_MIN_WINDOW=100000
+KEEL_MAX_WINDOW=1000000
+
+APPLY_OPS='reduce ($ops | to_entries[]) as $e (.;
+  if $e.value.set then .[$e.key] = $e.value.value else del(.[$e.key]) end)'
+
+CUR_OF='def cur_of($k): if $cur | has($k) then {set: true, value: $cur[$k]} else {set: false} end;
+  def owns($c; $k): $c.set and ($c.value == $k
+    or (($k | type) == "object" and ($k | has("command")) and ($c.value | type) == "object"
+        and $c.value.type == $k.type and $c.value.command == $k.command));'
+
+STATE_OK='def value_ok: type == "object" and (.set | type) == "boolean" and (.set == false or has("value"));
+  def record_ok: type == "object" and (.before | value_ok) and .keel != null;
+  def key_ok: IN($known[]);
+  def pending_ok: . == null or (type == "object" and (.action | IN("setup", "remove"))
+    and (.file | IN(null, "create", "delete")) and (.keys | type) == "object"
+    and all(.keys | to_entries[]; (.key | key_ok) and (.value | type) == "object"
+      and (.value.after | value_ok) and (.value.record == null or (.value.record | record_ok))));
+  def launcher_ok: . == null or (type == "object" and (.path | type) == "string" and (.target | type) == "string"
+    and (.dirs | type) == "array" and all(.dirs[]; type == "string") and (.real == null or (.real | type) == "string"));
+  def rc_ok: type == "array" and all(.[]; type == "object" and (.file | type) == "string"
+    and (.target | type) == "string" and (.line | type) == "string"
+    and (.sep_at == null or (.sep_at | type) == "number") and (.created | type) == "boolean");
+  def state_ok: type == "object" and .version == '"$KEEL_STATE_VERSION"'
+    and (.settings_created | type) == "boolean" and (.keys | type) == "object"
+    and all(.keys | to_entries[]; (.key | key_ok) and (.value | record_ok))
+    and (.pending | pending_ok) and (.launcher | launcher_ok) and (.rc | rc_ok);'
+
+RC_PY='import errno, os, sys
+def content(fd):
+    data = b""
+    while True:
+        chunk = os.pread(fd, 65536, len(data))
+        if not chunk:
+            return data
+        data += chunk
+def whole(data, line):
+    found, start = [], 0
+    while True:
+        i = data.find(line, start)
+        if i < 0:
+            return found
+        end = i + len(line)
+        if (i == 0 or data[i - 1:i] == b"\n") and (end == len(data) or data[end:end + 1] == b"\n"):
+            found.append(i)
+        start = i + 1
+def put(fd, data):
+    done = 0
+    try:
+        while done < len(data):
+            wrote = os.write(fd, data[done:])
+            if wrote <= 0:
+                raise OSError("no progress")
+            done += wrote
+    except OSError:
+        return done
+    return None
+action, path, line = sys.argv[1], sys.argv[2], os.fsencode(sys.argv[3])
+if action == "scan":
+    with open(path, "rb") as f:
+        data = f.read()
+    mark = os.fsencode(sys.argv[4])
+    marked = sum(1 for row in data.split(b"\n") if mark in row and row != line)
+    print(len(whole(data, line)), "sep" if data and not data.endswith(b"\n") else "nosep", len(data), marked)
+elif action == "append":
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_NOFOLLOW)
+    except OSError as error:
+        sys.exit(3 if error.errno in (errno.ELOOP, errno.ENOENT) else 1)
+    with open(sys.argv[4], "rb") as f:
+        expected = f.read()
+    data = content(fd)
+    held = os.fstat(fd)
+    if str(held.st_ino) != sys.argv[5] or held.st_nlink != 1 or data != expected:
+        sys.exit(3)
+    text = (b"\n" if data and not data.endswith(b"\n") else b"") + line + b"\n"
+    done = put(fd, text)
+    if done is not None:
+        if content(fd) == data + text[:done]:
+            os.ftruncate(fd, len(data))
+        sys.exit(1)
+    os.close(fd)
+elif action == "create":
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, int(sys.argv[4], 8))
+    text = line + b"\n"
+    done = put(fd, text)
+    if done is not None:
+        try:
+            if content(fd) == text[:done] and os.path.samestat(os.fstat(fd), os.lstat(path)):
+                os.unlink(path)
+        except OSError:
+            pass
+        sys.exit(1)
+    os.close(fd)
+elif action == "strip":
+    with open(path, "rb") as f:
+        data = f.read()
+    sep_at = int(sys.argv[4]) if sys.argv[4].isdigit() else -1
+    for i in reversed(whole(data, line)):
+        start, end = i, i + len(line)
+        if end < len(data):
+            end += 1
+        if end == len(data) and start == sep_at + 1 and data[sep_at:start] == b"\n":
+            start -= 1
+        data = data[:start] + data[end:]
+    sys.stdout.buffer.write(data)'
+
+STRICT_JSON='import json, sys
+def refuse(name):
+    raise ValueError(name)
+with open(sys.argv[1], "rb") as f:
+    data = json.loads(f.read(), parse_constant=refuse)
+sys.exit(0 if isinstance(data, dict) else 1)'
+
+TOKEN_PY='import hashlib, os, sys
+data = os.fsencode(sys.argv[1]) + b"\n" + sys.stdin.buffer.read()
+print(hashlib.sha256(data).hexdigest()[:20])'
+
+LOCK_PY='import fcntl, sys, time
+end = time.time() + float(sys.argv[1])
+while True:
+    try:
+        fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        sys.exit(0)
+    except BlockingIOError:
+        if time.time() > end:
+            sys.exit(3)
+        time.sleep(0.2)
+    except OSError:
+        sys.exit(1)'
+
+say() { printf '%s\n' "$*"; }
+err() { printf 'keel: %s\n' "$*" >&2; }
+
+tilde() {
+  case $1 in
+    "$HOME"/*) printf '%s/%s' '~' "${1#"$HOME"/}" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+cmd_path() {
+  case $1 in
+    *[!A-Za-z0-9_./-]*) shell_quote "$1" ;;
+    *) tilde "$1" ;;
+  esac
+}
+
+keel_init() {
+  local self self_dir physical
+  self=$(resolve_link "${BASH_SOURCE[0]}") || self=${BASH_SOURCE[0]}
+  self_dir=$(cd "$(dirname "$self")" 2>/dev/null && pwd)
+  if [ "${self##*/}" = "remove.sh" ]; then
+    KEEL_OFFLINE=1
+    KEEL_ROOT=""
+    physical=$(cd -P "$(dirname "$self")" 2>/dev/null && pwd -P)
+    if [ -z "$self_dir" ] || [ "$(cd "$self_dir" && pwd -P)" != "$physical" ]; then
+      err "this remove.sh was started through a path whose .. parts lead to another folder than the one it is in, $(tilde "$physical"). Nothing was changed. Fix: run it by its plain path: $(cmd_path "$physical/remove.sh")"
+      return 1
+    fi
+    if [ "${self_dir##*/}" != "keel" ]; then
+      err "this copy of remove.sh is in $(tilde "$self_dir"), but it only works from its own place, <config>/keel/remove.sh. Nothing was changed. Fix: run the one keel placed, for example ~/.claude/keel/remove.sh."
+      return 1
+    fi
+    CONFIG_DIR=$(cd "$self_dir/.." && pwd)
+  else
+    KEEL_OFFLINE=0
+    KEEL_ROOT=$(cd "$self_dir/.." && pwd)
+    CONFIG_DIR=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
+    case $CONFIG_DIR in
+      /*) ;;
+      *)
+        err "CLAUDE_CONFIG_DIR is a relative path ($CONFIG_DIR), so it points somewhere else from every folder. Nothing was changed. Fix: set CLAUDE_CONFIG_DIR to an absolute path, then run this again."
+        return 1
+        ;;
+    esac
+    case "/$CONFIG_DIR/" in
+      */./*|*/../*)
+        err "CLAUDE_CONFIG_DIR has . or .. parts ($CONFIG_DIR), which can lead keel and Claude Code to different folders. Nothing was changed. Fix: set CLAUDE_CONFIG_DIR to a plain absolute path, then run this again."
+        return 1
+        ;;
+    esac
+    while [ "${CONFIG_DIR%/}" != "$CONFIG_DIR" ] && [ "$CONFIG_DIR" != "/" ]; do
+      CONFIG_DIR=${CONFIG_DIR%/}
+    done
+  fi
+  KEEL_HOME=$CONFIG_DIR/keel
+  if [ -L "$KEEL_HOME" ]; then
+    err "$(tilde "$KEEL_HOME") is a symlink, but keel keeps its own files in a real folder for each config folder, so it changed nothing. Fix: if the link points at another config folder's keel folder, run that folder's remove.sh first; then replace the link with a real folder (or delete it) and run this again."
+    return 1
+  fi
+  SETTINGS=$CONFIG_DIR/settings.json
+  STATE=$KEEL_HOME/state.json
+  S_TMP=""
+  BACKUP=""
+  BACKUP_HASH=""
+  REPLACE_TOKEN=""
+  WORK=$(mktemp -d "${TMPDIR:-/tmp}/keel.XXXXXX") || {
+    err "could not create a temporary folder in ${TMPDIR:-/tmp}. Nothing was changed. Fix: free some disk space or set TMPDIR to a writable folder, then run this again."
+    return 1
+  }
+  CUR=$WORK/cur.json
+  ST=$WORK/state.json
+  PLANF=$WORK/plan.json
+  NEXT=$WORK/next.json
+  S_SNAPSHOT=$WORK/settings.snapshot
+}
+
+keel_cleanup() {
+  [ -n "${S_TMP:-}" ] && rm -f "$S_TMP"
+  [ -n "${WORK:-}" ] && rm -rf "$WORK"
+  return 0
+}
+
+os_install() {
+  local tool=$1
+  if [ "$(uname -s)" = "Darwin" ]; then
+    case $tool in
+      python3|git) printf 'xcode-select --install (or brew install %s)' "$tool" ;;
+      ps) printf 'ps ships with macOS as /bin/ps; restore it from a macOS update' ;;
+      *) printf 'brew install %s' "$tool" ;;
+    esac
+  elif command -v apt-get >/dev/null 2>&1; then
+    case $tool in
+      ps) printf 'sudo apt install procps' ;;
+      *) printf 'sudo apt install %s' "$tool" ;;
+    esac
+  elif command -v dnf >/dev/null 2>&1; then
+    case $tool in
+      ps) printf 'sudo dnf install procps-ng' ;;
+      *) printf 'sudo dnf install %s' "$tool" ;;
+    esac
+  elif command -v pacman >/dev/null 2>&1; then
+    case $tool in
+      python3) printf 'sudo pacman -S python' ;;
+      ps) printf 'sudo pacman -S procps-ng' ;;
+      *) printf 'sudo pacman -S %s' "$tool" ;;
+    esac
+  else
+    printf 'install %s with your package manager' "$tool"
+  fi
+}
+
+claude_version() {
+  local line
+  line=$(claude --version 2>/dev/null | head -n 1)
+  line=${line%% *}
+  case $line in
+    [0-9]*.[0-9]*.[0-9]*) printf '%s' "$line" ;;
+  esac
+}
+
+version_at_least() {
+  local a1 a2 a3 b1 b2 b3
+  IFS=. read -r a1 a2 a3 <<EOF
+$1
+EOF
+  IFS=. read -r b1 b2 b3 <<EOF
+$2
+EOF
+  a3=${a3%%[!0-9]*}
+  b3=${b3%%[!0-9]*}
+  [ "$a1" -gt "$b1" ] && return 0
+  [ "$a1" -lt "$b1" ] && return 1
+  [ "$a2" -gt "$b2" ] && return 0
+  [ "$a2" -lt "$b2" ] && return 1
+  [ "${a3:-0}" -ge "${b3:-0}" ]
+}
+
+preflight() {
+  PREFLIGHT_LINES=""
+  PREFLIGHT_BLOCKERS=""
+  JQ_TOO_OLD=""
+  local tool found="" missing=""
+  for tool in jq python3 git; do
+    if [ "$tool" = jq ] && command -v jq >/dev/null 2>&1 && ! jq -n -e '0 | localtime | length == 8' >/dev/null 2>&1; then
+      JQ_TOO_OLD=1
+      found="$found jq (too old)"
+      PREFLIGHT_BLOCKERS="${PREFLIGHT_BLOCKERS}blocked: jq is too old: keel's status line needs jq 1.6 or later. Install jq 1.6 or later and put it first on your PATH: $(os_install jq) if your package manager has that version, else https://jqlang.org/download/
+"
+    elif command -v "$tool" >/dev/null 2>&1; then
+      found="$found $tool"
+    else
+      missing="$missing $tool"
+      PREFLIGHT_BLOCKERS="${PREFLIGHT_BLOCKERS}blocked: $tool is missing. Install it: $(os_install "$tool")
+"
+    fi
+  done
+  local tmux_note="tmux found (optional)"
+  command -v tmux >/dev/null 2>&1 || tmux_note="tmux not found (optional: keel types /compact for you only inside tmux; install: $(os_install tmux))"
+  local ps_note="ps found (optional)"
+  command -v ps >/dev/null 2>&1 || ps_note="ps not found (optional: keel needs it to type /compact for you and to see the --autocompact flag of claude; install: $(os_install ps))"
+  PREFLIGHT_LINES="dependencies: found${found:- none}${missing:+; missing$missing}; $tmux_note; $ps_note"
+  local v
+  v=$(claude_version)
+  if [ -z "$v" ]; then
+    PREFLIGHT_LINES="$PREFLIGHT_LINES
+claude code: version unknown ('claude --version' gave no version); keel needs $KEEL_MIN_CLAUDE or later"
+  elif version_at_least "$v" "$KEEL_MIN_CLAUDE"; then
+    PREFLIGHT_LINES="$PREFLIGHT_LINES
+claude code: $v (needs $KEEL_MIN_CLAUDE or later)"
+  else
+    PREFLIGHT_LINES="$PREFLIGHT_LINES
+claude code: $v (needs $KEEL_MIN_CLAUDE or later)"
+    PREFLIGHT_BLOCKERS="${PREFLIGHT_BLOCKERS}blocked: Claude Code $v is older than $KEEL_MIN_CLAUDE. Update it: claude update
+"
+  fi
+}
+
+require_tools() {
+  local tool
+  for tool in jq python3; do
+    command -v "$tool" >/dev/null 2>&1 && continue
+    err "$tool is missing, and keel needs it to edit settings safely. Nothing was changed. Fix: $(os_install "$tool"), then run this again."
+    return 1
+  done
+}
+
+take_lock() {
+  if ! exec 9<"$CONFIG_DIR"; then
+    err "could not open $(tilde "$CONFIG_DIR"). Nothing was changed. Fix: check that the folder exists and is readable, then run this again."
+    return 1
+  fi
+  python3 -c "$LOCK_PY" "$KEEL_LOCK_SECONDS"
+  case $? in
+    0) return 0 ;;
+    3) err "another keel setup or remove is running for $(tilde "$CONFIG_DIR"). Nothing was changed. Fix: wait until it is done, then run this again." ;;
+    *) err "could not lock $(tilde "$CONFIG_DIR") against a second keel run. Nothing was changed. Fix: check that the folder is on a local disk, then run this again." ;;
+  esac
+  return 1
+}
+
+resolve_link() {
+  local p=$1 t n=0
+  while [ -L "$p" ]; do
+    n=$((n + 1))
+    [ "$n" -le 40 ] || return 1
+    t=$(readlink "$p") || return 1
+    case $t in
+      /*) p=$t ;;
+      *) p=$(dirname "$p")/$t ;;
+    esac
+  done
+  printf '%s' "$p"
+}
+
+file_hash() {
+  if [ -e "$1" ]; then
+    cksum < "$1" 2>/dev/null
+  else
+    printf 'absent'
+  fi
+}
+
+file_id() {
+  ls -lnid "$1" 2>/dev/null
+}
+
+new_file_mode() {
+  printf '%o' $((0666 & ~0$(umask)))
+}
+
+settings_load() {
+  S_TARGET=$(resolve_link "$SETTINGS") || {
+    err "$(tilde "$SETTINGS") is a symlink that loops or can't be read. Nothing was changed. Fix: point it at a real file, then run this again."
+    return 1
+  }
+  S_LINK=false
+  [ "$S_TARGET" = "$SETTINGS" ] || S_LINK=true
+  rm -f "$S_SNAPSHOT"
+  S_ID=$(file_id "$S_TARGET")
+  if [ -e "$S_TARGET" ]; then
+    if [ ! -f "$S_TARGET" ]; then
+      err "$(tilde "$S_TARGET") is not a regular file. Nothing was changed. Fix: make settings.json a JSON file, then run this again."
+      return 1
+    fi
+    cp -p "$S_TARGET" "$S_SNAPSHOT" || {
+      err "could not read $(tilde "$S_TARGET"). Nothing was changed. Fix: check the file's permissions, then run this again."
+      return 1
+    }
+    S_EXISTS=true
+    S_HASH=$(file_hash "$S_SNAPSHOT")
+    if ! python3 -c "$STRICT_JSON" "$S_SNAPSHOT" 2>/dev/null || ! jq -c . "$S_SNAPSHOT" > "$CUR" 2>/dev/null; then
+      err "$(tilde "$SETTINGS") is not valid JSON: it must hold one JSON object. keel changed nothing. Fix: correct the file (an empty file should contain {}), or restore it from a backup, then run this again. 'claude doctor' shows what is wrong."
+      return 1
+    fi
+  else
+    S_EXISTS=false
+    S_HASH=absent
+    printf '{}\n' > "$CUR"
+  fi
+}
+
+settings_writable() {
+  local dir
+  dir=$(dirname "$S_TARGET")
+  if { [ "$S_EXISTS" = true ] && [ ! -w "$S_TARGET" ]; } || { [ -d "$dir" ] && [ ! -w "$dir" ]; }; then
+    err "$(tilde "$S_TARGET") is read-only (or its folder is), so keel changed nothing. Claude Code does not write it either. Fix: if another tool generates this file, set statusLine to $(shell_quote "$KEEL_HOME/statusline") there; otherwise make it writable (chmod u+w on the file and its folder) and run this again."
+    return 1
+  fi
+}
+
+settings_unchanged() {
+  [ "$(resolve_link "$SETTINGS")" = "$S_TARGET" ] && [ "$(file_id "$S_TARGET")" = "$S_ID" ] \
+    && [ "$(file_hash "$S_TARGET")" = "$S_HASH" ]
+}
+
+settings_write() {
+  local dir
+  if [ "$FILE_OP" = "delete" ]; then
+    settings_unchanged || return 3
+    rm -f "$S_TARGET" || return 1
+    return 0
+  fi
+  dir=$(dirname "$S_TARGET")
+  mkdir -p "$dir" 2>/dev/null
+  S_TMP=$(mktemp "$dir/.settings.json.keel.XXXXXX" 2>/dev/null) || {
+    S_TMP=""
+    err "could not write in $(tilde "$dir"). Nothing was changed. Fix: make the folder writable, then run this again."
+    return 1
+  }
+  if [ "$S_EXISTS" = true ]; then
+    cp -p "$S_SNAPSHOT" "$S_TMP" || return 1
+  else
+    chmod "$(new_file_mode)" "$S_TMP" || return 1
+  fi
+  jq --slurpfile plan "$PLANF" "\$plan[0].ops as \$ops | $APPLY_OPS" "$CUR" > "$S_TMP" || return 1
+  if ! settings_unchanged; then
+    rm -f "$S_TMP"
+    S_TMP=""
+    return 3
+  fi
+  mv -f "$S_TMP" "$S_TARGET" || return 1
+  S_TMP=""
+  return 0
+}
+
+state_check() {
+  jq -c -s --argjson known "$KEEL_KEYS" "$STATE_OK"'
+    if length == 1 and (try (.[0] | state_ok) catch false) then .[0] else error("not a keel state") end' "$@" 2>/dev/null
+}
+
+state_load() {
+  if [ -e "$STATE" ]; then
+    local v
+    v=$(jq -r -s 'if length == 1 and (.[0] | type) == "object" then (.[0].version | tostring) else "" end' "$STATE" 2>/dev/null) || v=""
+    case $v in
+      1|"$KEEL_STATE_VERSION") ;;
+      [0-9]*)
+        err "$(tilde "$STATE") was written by a different keel version (state version $v). Nothing was changed. Fix: update keel (claude plugin update $KEEL_ID), then run this again."
+        return 1
+        ;;
+    esac
+    jq -c 'if type == "object" and .version == 1 then .version = 2 | .launcher = null | .rc = [] else . end' \
+      "$STATE" > "$WORK/state.in" 2>/dev/null
+    state_check "$WORK/state.in" > "$ST" || {
+      err "keel's state file $(tilde "$STATE") is damaged. Nothing was changed. Fix: move it aside (mv \"$STATE\" \"$STATE.broken\") and run this again; your settings before keel are in the settings.json.bak-keel-* backups in $(tilde "$CONFIG_DIR")."
+      return 1
+    }
+  else
+    printf '{"version":%s,"settings_created":false,"keys":{},"pending":null,"launcher":null,"rc":[]}\n' \
+      "$KEEL_STATE_VERSION" > "$ST"
+  fi
+}
+
+state_set() {
+  local filter=$1
+  shift
+  jq -c "$@" "$filter" "$ST" > "$NEXT" || return 1
+  if [ "${STATE_EPHEMERAL:-false}" = true ]; then
+    state_check "$NEXT" > "$ST"
+    return
+  fi
+  state_save
+}
+
+state_save() {
+  local tmp
+  if ! state_check "$NEXT" > "$NEXT.ok"; then
+    err "keel stopped before saving a broken $(tilde "$STATE") (an internal error). Fix: run this again; if it happens again, open an issue at https://github.com/Pluneto/claude-keel/issues. Your settings before keel are in the settings.json.bak-keel-* backups in $(tilde "$CONFIG_DIR")."
+    return 1
+  fi
+  mkdir -p "$KEEL_HOME" 2>/dev/null
+  tmp=$(mktemp "$KEEL_HOME/.state.json.XXXXXX" 2>/dev/null) || {
+    err "could not write in $(tilde "$KEEL_HOME"). Fix: make it writable, then run this again."
+    return 1
+  }
+  if jq . "$NEXT.ok" > "$tmp" && mv -f "$tmp" "$STATE"; then
+    mv -f "$NEXT.ok" "$ST"
+    return 0
+  fi
+  rm -f "$tmp"
+  err "could not save $(tilde "$STATE"). Fix: check free disk space and permissions, then run this again."
+  return 1
+}
+
+state_settle() {
+  local mode=$1 dry=${2:-}
+  [ "$(jq -r '.pending == null' "$ST")" = true ] && return 0
+  jq -c -n --slurpfile cur "$CUR" --slurpfile st "$ST" --arg mode "$mode" --argjson exists "$S_EXISTS" \
+    "\$cur[0] as \$cur | \$st[0] as \$st | $CUR_OF"'
+    def landed: if $mode == "commit" then true
+      elif $mode == "discard" then false
+      elif .value.after.set then owns(cur_of(.key); .value.after.value)
+      else cur_of(.key).set | not end;
+    $st.pending as $p
+    | [$p.keys | to_entries[] | select(landed)] as $landed
+    | (reduce $landed[] as $e ($st;
+        if $e.value.record == null then del(.keys[$e.key]) else .keys[$e.key] = $e.value.record end)
+      | if $p.file == "create" and ($landed | length) > 0 and ($mode == "commit" or $exists) then .settings_created = true
+        elif $p.file == "delete" and ($mode == "commit" or ($exists | not)) then .settings_created = false
+        else . end
+      | .pending = null) as $new
+    | {state: $new, note: "\($p.action) \($landed | length) \($p.keys | length)"}' > "$WORK/settle.json" || return 1
+  jq -c '.state' "$WORK/settle.json" > "$NEXT" || return 1
+  RESOLVED=""
+  if [ "$dry" = dry ]; then
+    state_check "$NEXT" > "$ST"
+    return
+  fi
+  state_save || return 1
+  [ "$mode" = auto ] && RESOLVED=$(jq -r '.note' "$WORK/settle.json")
+  return 0
+}
+
+report_resolved() {
+  [ -n "${RESOLVED:-}" ] || return 0
+  local action landed total
+  read -r action landed total <<EOF
+$RESOLVED
+EOF
+  RESOLVED=""
+  if [ "$landed" = "$total" ]; then
+    say "Note: an earlier keel $action stopped before it finished; its change to settings.json had been written, so keel recorded it as done."
+  elif [ "$landed" = 0 ]; then
+    say "Note: an earlier keel $action stopped before it changed settings.json; keel discarded that unfinished step."
+  else
+    say "Note: an earlier keel $action stopped halfway; keel recorded the $landed change(s) that reached settings.json and discarded the rest."
+  fi
+}
+
+shell_quote() {
+  printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
+keel_statusline_value() {
+  jq -c -n --arg c "$(shell_quote "$KEEL_HOME/statusline")" '{type: "command", command: $c}'
+}
+
+statusline_token() {
+  jq -c '.statusLine' "$CUR" | python3 -c "$TOKEN_PY" "$CONFIG_DIR"
+}
+
+plan_get() {
+  jq -c "$1" "$PLANF"
+}
+
+pending_state() {
+  local action=$1 file_op=$2
+  jq -c -n --slurpfile st "$ST" --slurpfile plan "$PLANF" --arg action "$action" --arg file "$file_op" '
+    $st[0] as $st | $plan[0] as $plan
+    | (reduce ($plan.direct | to_entries[]) as $d ($st;
+        if $d.value == null then del(.keys[$d.key]) else .keys[$d.key] = $d.value end))
+    | .pending = (if ($plan.ops | length) == 0 then null else {
+        action: $action,
+        file: (if $file == "" then null else $file end),
+        keys: ($plan.ops | with_entries(.value = {after: .value, record: $plan.records[.key]}))
+      } end)' > "$NEXT"
+}
+
+backup_settings() {
+  BACKUP=""
+  [ "$S_EXISTS" = true ] || return 0
+  local stamp b n=1
+  stamp=$(date +%Y%m%d-%H%M%S)
+  b="$SETTINGS.bak-keel-$stamp"
+  while [ -e "$b" ]; do
+    b="$SETTINGS.bak-keel-$stamp.$n"
+    n=$((n + 1))
+  done
+  cp -p "$S_SNAPSHOT" "$b" || {
+    err "could not back up $(tilde "$SETTINGS") to $(tilde "$b"). Nothing was changed. Fix: make $(tilde "$CONFIG_DIR") writable, then run this again."
+    return 1
+  }
+  BACKUP=$b
+  BACKUP_HASH=$S_HASH
+}
+
+plan_has_ops() {
+  [ "$(plan_get '.ops | length')" != 0 ]
+}
+
+begin_op() {
+  if ! plan_has_ops; then
+    pending_state "$1" "" && state_save
+    return
+  fi
+  if [ -z "$BACKUP" ] || [ "$BACKUP_HASH" != "$S_HASH" ]; then
+    backup_settings || return 1
+  fi
+  pending_state "$1" "$FILE_OP" && state_save
+}
+
+write_op() {
+  settings_write
+}
+
+apply_plan() {
+  local action=$1 attempt=1 rc
+  while :; do
+    begin_op "$action" || return 1
+    plan_has_ops || return 0
+    write_op
+    rc=$?
+    if [ "$rc" = 0 ]; then
+      state_settle commit
+      return
+    fi
+    state_settle discard || return 1
+    if [ "$rc" != 3 ]; then
+      err "could not write $(tilde "$S_TARGET"). Nothing was changed. Fix: check its permissions and free disk space, then run this again."
+      return 1
+    fi
+    if [ "$attempt" = 2 ]; then
+      err "$(tilde "$SETTINGS") changed while keel was writing it, twice in a row, so keel stopped. Nothing was changed. Fix: close any open /config or /plugin dialog and other tools that save Claude Code settings, then run this again."
+      return 1
+    fi
+    attempt=2
+    settings_load || return 1
+    "plan_$action" || return 1
+  done
+}
+
+setup_block_message() {
+  local now
+  now=$(plan_get '.block.now')
+  case $(jq -r '.block.kind // ""' "$PLANF" 2>/dev/null) in
+    confirm)
+      if [ -n "$REPLACE_TOKEN" ]; then
+        printf '%s' "the statusLine in $(tilde "$SETTINGS") changed after the user was asked; it is now $now. Nothing was changed. Fix: show the user this value and ask again; if they agree, run: keel setup --replace-statusline=$(statusline_token)"
+      else
+        printf '%s' "$(tilde "$SETTINGS") has a statusLine that is not keel's: $now. Nothing was changed. Fix: ask the user whether keel may replace it (/keel:remove puts it back); if they agree, run: keel setup --replace-statusline=$(statusline_token)"
+      fi
+      ;;
+    foreign)
+      printf '%s' "the statusLine in $(tilde "$SETTINGS") runs keel from another config folder, $(tilde "$FOREIGN"). Nothing was changed. Fix: run $(cmd_path "$FOREIGN/keel/remove.sh") to give that folder its statusLine back (or delete statusLine from settings.json), then run /keel:setup again."
+      ;;
+    unknown)
+      printf '%s' "the statusLine in $(tilde "$SETTINGS") already runs keel's status line, but keel has no record of the statusLine before it ($(tilde "$STATE") is missing or was reset). Nothing was changed. Fix: put your earlier statusLine back from a settings.json.bak-keel-* backup in $(tilde "$CONFIG_DIR"), or delete statusLine, then run /keel:setup again."
+      ;;
+    *)
+      printf '%s' "keel could not work out the change to $(tilde "$SETTINGS"). Nothing was changed. Fix: run this again."
+      ;;
+  esac
+}
+
+foreign_keel() {
+  FOREIGN=""
+  local cmd body dir q="'"
+  cmd=$(jq -r '(.statusLine | objects | .command | strings) // ""' "$CUR")
+  case $cmd in
+    "$q"*"/keel/statusline$q") ;;
+    *) return 0 ;;
+  esac
+  body=${cmd#"$q"}
+  body=${body%"$q"}
+  case $body in
+    *"$q"*) body=$(printf '%s' "$body" | sed "s/'\\\\''/'/g") ;;
+  esac
+  dir=${body%/keel/statusline}
+  [ "$(shell_quote "$dir/keel/statusline")" = "$cmd" ] || return 0
+  [ -f "$dir/keel/remove.sh" ] || return 0
+  [ "$(cd "$dir" 2>/dev/null && pwd -P)" = "$(cd "$CONFIG_DIR" 2>/dev/null && pwd -P)" ] && return 0
+  FOREIGN=$dir
+}
+
+plan_setup() {
+  local confirmed=false
+  [ -n "$REPLACE_TOKEN" ] && [ "$REPLACE_TOKEN" = "$(statusline_token)" ] && confirmed=true
+  foreign_keel
+  jq -c -n --slurpfile cur "$CUR" --slurpfile st "$ST" --argjson want "$SETUP_WANT" --argjson confirmed "$confirmed" \
+    --arg foreign "$FOREIGN" --argjson refresh "$KEEL_REFRESH" "\$cur[0] as \$cur | \$st[0] as \$st | $CUR_OF"'
+    def foreign($c): $foreign != "" and $c.set;
+    def chosen($k): $k == "autoCompactWindow";
+    def carried($old): if ($old | type) == "object" then
+        $old | with_entries(select(
+          (.key == "padding" and (.value | type) == "number" and .value >= 0 and .value == (.value | floor))
+          or (.key == "refreshInterval" and (.value | type) == "number" and .value >= 1)))
+      else {} end;
+    def line($k; $v; $old; $default): if $k != "statusLine" then {value: $v} else
+        carried($old) as $kept
+        | ($default and ($kept | has("refreshInterval") | not)) as $added
+        | {value: ($v + $kept + (if $added then {refreshInterval: $refresh} else {} end)), kept: $kept, added: $added,
+           dropped: (if ($old | type) == "object"
+             then [$old | to_entries[] | select((.key | IN("type", "command") | not) and (.key as $x | $kept | has($x) | not))]
+             else [] end)}
+      end;
+    def put($k; $l; $before): .ops[$k] = {set: true, value: $l.value} | .records[$k] = {before: $before, keel: $l.value}
+      | if $k == "statusLine" then .line = $l else . end;
+    reduce ($want | to_entries[]) as $w ({ops: {}, records: {}, direct: {}, block: null};
+      $w.key as $k | $w.value as $v | cur_of($k) as $c | ($st.keys[$k] // null) as $r
+      | if owns($c; $v) then
+          if $r == null then (if chosen($k) then . else .block = {kind: "unknown", key: $k} end)
+          elif owns({set: true, value: $r.keel}; $v) then .
+          else .direct[$k] = {before: $r.before, keel: $v} end
+        elif $r != null and owns($c; $r.keel) then put($k; line($k; $v; $c.value; false); $r.before)
+        elif chosen($k) then put($k; line($k; $v; null; false); $c)
+        elif foreign($c) then .block = {kind: "foreign", key: $k, now: $c.value}
+        elif $c.set and ($confirmed | not) then .block = {kind: "confirm", key: $k, now: $c.value}
+          | .line = line($k; $v; $c.value; true)
+        else put($k; line($k; $v; $c.value; true); $c)
+        end)' > "$PLANF" || return 1
+  FILE_OP=""
+  [ "$S_EXISTS" = true ] || FILE_OP=create
+  [ "$(plan_get '.block')" = null ] && return 0
+  err "$(setup_block_message)"
+  return 1
+}
+
+plan_remove() {
+  jq -c -n --slurpfile cur "$CUR" --slurpfile st "$ST" "\$cur[0] as \$cur | \$st[0] as \$st | $CUR_OF"'
+    reduce ($st.keys | to_entries[]) as $e ({ops: {}, records: {}, direct: {}, left: []};
+      cur_of($e.key) as $c
+      | if owns($c; $e.value.keel) then
+          .ops[$e.key] = $e.value.before | .records[$e.key] = $e.value
+        elif $c == $e.value.before then .
+        else
+          .left += [{key: $e.key, now: $c, before: $e.value.before}]
+        end)' > "$PLANF" || return 1
+  FILE_OP=""
+  if [ "$(jq -r '.settings_created' "$ST")" != true ] || [ "$S_EXISTS" != true ] || [ "$S_LINK" != false ]; then
+    return 0
+  fi
+  if [ "$(jq -c --slurpfile plan "$PLANF" "\$plan[0].ops as \$ops | $APPLY_OPS" "$CUR")" = "{}" ]; then
+    FILE_OP=delete
+  fi
+  return 0
+}
+
+line_words() {
+  jq -r '.line // null | if . == null then "" else [
+      (if (.kept | length) > 0 then "keeping its " + ([.kept | to_entries[] | "\(.key) \(.value | tojson)"] | join(" and ")) else empty end),
+      (if (.dropped | length) > 0 then "leaving out " + ([.dropped[] | "its \(.key)"
+        + (if .key | IN("padding", "refreshInterval") then " (\(.value | tojson) is not valid)" else "" end)] | join(" and ")) else empty end),
+      (if .added then "with refreshInterval \(.value.refreshInterval) (a redraw every \(.value.refreshInterval) seconds keeps the reset countdowns current)" else empty end)
+    ] | join("; ") end' "$PLANF"
+}
+
+show_value() {
+  printf '%s' "$1" | jq -c 'if .set then .value else "(not set)" end'
+}
+
+load_all() {
+  settings_load || return 1
+  settings_writable || return 1
+  state_load || return 1
+  state_settle auto || return 1
+  report_resolved
+}
+
+setup_want() {
+  SETUP_WANT=$(jq -c -n --argjson v "$(keel_statusline_value)" --arg w "${WANT_WINDOW:-}" \
+    '{statusLine: $v} + (if $w == "" then {} else {autoCompactWindow: ($w | tonumber)} end)')
+}
+
+window_ok() {
+  case $1 in
+    ''|0*|*[!0-9]*) return 1 ;;
+  esac
+  [ "${#1}" -le 7 ] && [ "$1" -ge "$KEEL_MIN_WINDOW" ] && [ "$1" -le "$KEEL_MAX_WINDOW" ]
+}
+
+launcher_copy() {
+  printf '%s/claude-tmux' "$KEEL_HOME"
+}
+
+link_path() {
+  printf '%s/.local/bin/claude-tmux' "$HOME"
+}
+
+physical() {
+  local dir
+  dir=$(CDPATH='' cd -P "${1%/*}/" 2>/dev/null && pwd -P) || return 1
+  printf '%s/%s' "${dir%/}" "${1##*/}"
+}
+
+leads_to_copy() {
+  local end here copy
+  end=$(resolve_link "$1") || return 1
+  here=$(physical "$end") || return 1
+  copy=$(physical "$(launcher_copy)") || return 1
+  [ "$here" = "$copy" ]
+}
+
+bin_on_path() {
+  case ":$PATH:" in
+    *":$HOME/.local/bin:"*|*":$HOME/.local/bin/:"*) return 0 ;;
+  esac
+  return 1
+}
+
+link_state() {
+  local p
+  p=$(link_path)
+  LINK_NOW=""
+  if [ -L "$p" ]; then
+    LINK_NOW=$(readlink "$p")
+    LINK_STATE=foreign
+    if [ "$LINK_NOW" = "$(launcher_copy)" ] || leads_to_copy "$p"; then
+      LINK_STATE=keel
+    fi
+  elif [ -e "$p" ]; then
+    LINK_STATE=foreign
+  elif [ -e "${p%/*}" ] && [ ! -d "${p%/*}" ]; then
+    LINK_STATE=nodir
+  else
+    LINK_STATE=missing
+  fi
+}
+
+link_unavailable() {
+  local p
+  p=$(link_path)
+  if [ "$LINK_STATE" = nodir ]; then
+    printf '%s' "$(tilde "${p%/*}") is not a folder, so keel cannot link claude-tmux there"
+  elif [ -n "$LINK_NOW" ]; then
+    printf '%s' "$(tilde "$p") exists and is not keel's link (it points at $LINK_NOW), so keel will not replace it"
+  else
+    printf '%s' "$(tilde "$p") exists and is not keel's link, so keel will not replace it"
+  fi
+}
+
+link_fix() {
+  printf '%s' "Fix: move it aside if you no longer need it, then run /keel:setup again; or leave the launcher link out and use the alias, which runs $(tilde "$(launcher_copy)") directly."
+}
+
+physical_list() {
+  local d out='[]'
+  while IFS= read -r d; do
+    [ -n "$d" ] || continue
+    d=$(physical "$d") || return 1
+    out=$(jq -c -n --argjson o "$out" --arg d "$d" '$o + [$d]') || return 1
+  done <<EOF
+$(printf '%s' "$1" | jq -r '.[]')
+EOF
+  printf '%s' "$out"
+}
+
+launcher_link() {
+  local p dir made='[]' d real real_dirs=""
+  p=$(link_path)
+  dir=${p%/*}
+  LINK_DONE=""
+  link_state
+  case $LINK_STATE in
+    keel)
+      LINK_DONE=already
+      [ "$(jq -r '.launcher == null' "$ST")" = true ] || return 0
+      state_set '.launcher = {path: $p, target: $t, dirs: [], real: $r}' --arg p "$p" --arg t "$(launcher_copy)" \
+        --arg r "$(physical "$p" || printf '%s' "$p")"
+      return
+      ;;
+    missing) ;;
+    *)
+      err "$(link_unavailable). The rest of setup is done. $(link_fix)"
+      return 1
+      ;;
+  esac
+  for d in "${dir%/*}" "$dir"; do
+    if [ ! -e "$d" ] && [ ! -L "$d" ]; then
+      made=$(jq -c -n --argjson m "$made" --arg d "$d" '$m + [$d]')
+    fi
+  done
+  state_set '.launcher = {path: $p, target: $t, dirs: $m}' --arg p "$p" --arg t "$(launcher_copy)" \
+    --argjson m "$made" || return 1
+  if mkdir -p "$dir" 2>/dev/null && real=$(physical "$p") && real_dirs=$(physical_list "$made") \
+    && state_set '.launcher.real = $r | .launcher.dirs = $m' --arg r "$real" --argjson m "$real_dirs" \
+    && python3 -c 'import os, sys; os.symlink(sys.argv[1], sys.argv[2])' "$(launcher_copy)" "$real" 2>/dev/null; then
+    LINK_DONE=linked
+    return 0
+  fi
+  remove_made_dirs "${real_dirs:-$made}"
+  state_set '.launcher = null'
+  if [ -e "$p" ] || [ -L "$p" ]; then
+    err "$(tilde "$p") appeared while keel was linking it, so keel left it. The rest of setup is done. $(link_fix)"
+  else
+    err "could not link $(tilde "$p") to $(tilde "$(launcher_copy)"). The rest of setup is done. Fix: check that $(tilde "$dir") is a folder you can write in, then run /keel:setup again."
+  fi
+  return 1
+}
+
+remove_made_dirs() {
+  local d
+  while IFS= read -r d; do
+    [ -n "$d" ] && [ "$(physical "$d")" = "$d" ] && rmdir "$d" 2>/dev/null
+  done <<EOF
+$(printf '%s' "$1" | jq -r 'reverse[]')
+EOF
+  return 0
+}
+
+launcher_unlink() {
+  local rec p target now real
+  LINK_SAID=""
+  rec=$(jq -c '.launcher' "$ST")
+  p=$(link_path)
+  target=$(launcher_copy)
+  if [ "$rec" != null ]; then
+    p=$(printf '%s' "$rec" | jq -r '.path')
+    target=$(printf '%s' "$rec" | jq -r '.target')
+    real=$(printf '%s' "$rec" | jq -r '.real // empty')
+    if [ -n "$real" ] && [ "$(physical "$p")" != "$real" ]; then
+      p=$real
+    fi
+  fi
+  if [ -L "$p" ]; then
+    now=$(readlink "$p")
+    if [ "$now" = "$target" ] || [ "$now" = "$(launcher_copy)" ] || leads_to_copy "$p"; then
+      if ! rm -f "$p" 2>/dev/null; then
+        err "could not delete the link $(tilde "$p"). Fix: delete it by hand (rm $(shell_quote "$p")), then run /keel:remove again."
+        return 1
+      fi
+      LINK_SAID="- Deleted the link $(tilde "$p")."
+    elif [ "$rec" != null ]; then
+      LINK_SAID="- $(tilde "$p") now points at $now, not at keel's copy, so keel left it."
+    fi
+  elif [ -e "$p" ] && [ "$rec" != null ]; then
+    LINK_SAID="- $(tilde "$p") is no longer keel's link, so keel left it."
+  fi
+  [ "$rec" = null ] && return 0
+  remove_made_dirs "$(printf '%s' "$rec" | jq -c '.dirs')"
+  state_set '.launcher = null'
+}
+
+rc_file_for() {
+  case $1 in
+    bash) printf '%s/.bashrc' "$HOME" ;;
+    zsh)
+      case ${ZDOTDIR:-} in
+        /*) printf '%s/.zshrc' "${ZDOTDIR%/}" ;;
+        *) printf '%s/.zshrc' "$HOME" ;;
+      esac
+      ;;
+  esac
+}
+
+alias_line() {
+  printf 'alias claude=%s %s' "$(shell_quote "$(cmd_path "$(launcher_copy)")")" "$KEEL_ALIAS_MARK"
+}
+
+rc_target() {
+  local t
+  t=$(resolve_link "$1") || return 1
+  physical "$t" || printf '%s' "$t"
+}
+
+rc_load() {
+  RC_FILE=$1
+  RC_ERR=""
+  RC_FIX=""
+  RC_SNAP=$WORK/rc.snapshot
+  rm -f "$RC_SNAP"
+  RC_COUNT=0
+  RC_SEP=nosep
+  RC_SIZE=0
+  RC_MARKED=0
+  RC_TARGET=$(rc_target "$RC_FILE") || {
+    RC_ERR="$(tilde "$RC_FILE") is a symlink that loops or can't be read"
+    RC_FIX="point it at a real file, then run this again."
+    return 1
+  }
+  RC_ID=$(file_id "$RC_TARGET")
+  if [ ! -e "$RC_TARGET" ]; then
+    RC_EXISTS=false
+    RC_HASH=absent
+    return 0
+  fi
+  if [ ! -f "$RC_TARGET" ]; then
+    RC_ERR="$(tilde "$RC_FILE") is not a regular file"
+    RC_FIX="make it a plain file, or leave this shell out."
+    return 1
+  fi
+  if ! cp -p "$RC_TARGET" "$RC_SNAP" 2>/dev/null; then
+    RC_ERR="keel cannot read $(tilde "$RC_FILE")"
+    RC_FIX="check its permissions (chmod u+r), then run this again."
+    return 1
+  fi
+  RC_EXISTS=true
+  RC_HASH=$(file_hash "$RC_SNAP")
+  read -r RC_COUNT RC_SEP RC_SIZE RC_MARKED <<EOF
+$(python3 -c "$RC_PY" scan "$RC_SNAP" "$RC_LINE" "$KEEL_ALIAS_MARK" 2>/dev/null)
+EOF
+  case $RC_COUNT$RC_SIZE$RC_MARKED in
+    ''|*[!0-9]*)
+      RC_COUNT=0
+      RC_ERR="keel could not read $(tilde "$RC_FILE")"
+      RC_FIX="check that python3 works (python3 --version), then run this again."
+      return 1
+      ;;
+  esac
+}
+
+rc_unchanged() {
+  [ "$(rc_target "$RC_FILE")" = "$RC_TARGET" ] && [ "$(file_id "$RC_TARGET")" = "$RC_ID" ] \
+    && [ "$(file_hash "$RC_TARGET")" = "$RC_HASH" ]
+}
+
+rc_inode() {
+  local inode
+  read -r inode _ <<EOF
+$RC_ID
+EOF
+  printf '%s' "$inode"
+}
+
+rc_links() {
+  local links
+  read -r _ _ links _ <<EOF
+$RC_ID
+EOF
+  printf '%s' "${links:-1}"
+}
+
+rc_plan_add() {
+  local dir
+  RC_OP=none
+  [ "$RC_COUNT" = 0 ] || return 0
+  if [ "$RC_MARKED" != 0 ]; then
+    RC_ERR="$(tilde "$RC_FILE") already has a line marked by keel that is not keel's alias line (it was edited, or written for another config folder)"
+    RC_FIX="delete that line, or make it exactly this one: $RC_LINE; then run this again."
+    return 1
+  fi
+  if [ "$RC_EXISTS" = true ]; then
+    if [ "$(rc_links)" != 1 ]; then
+      RC_ERR="$(tilde "$RC_FILE") has other hard links, which keel would break when it takes its line out again"
+      RC_FIX="add this line to it yourself if you want the alias: $RC_LINE; or leave this shell out."
+      return 1
+    fi
+    if [ ! -w "$RC_TARGET" ]; then
+      RC_ERR="$(tilde "$RC_FILE") is read-only"
+      RC_FIX="if a tool manages this file, add this line there: $RC_LINE; otherwise make the file writable (chmod u+w) and run this again."
+      return 1
+    fi
+    RC_OP=append
+    return 0
+  fi
+  dir=$(dirname "$RC_TARGET")
+  if [ ! -d "$dir" ] || [ ! -w "$dir" ]; then
+    RC_ERR="$(tilde "$RC_FILE") does not exist, and keel cannot create it in $(tilde "$dir")"
+    RC_FIX="create the file yourself (or make its folder writable), then run this again."
+    return 1
+  fi
+  RC_OP=create
+}
+
+rc_plan_remove() {
+  local dir meta sep_at created
+  RC_OP=none
+  [ "$RC_COUNT" = 0 ] && return 0
+  meta=$(jq -c --arg t "$RC_TARGET" --arg l "$RC_LINE" '[.rc[] | select(.target == $t and .line == $l)]
+    | {sep_at: ([.[].sep_at | numbers] | first), created: any(.[]; .created)}' "$ST" 2>/dev/null) || meta='{}'
+  sep_at=$(printf '%s' "$meta" | jq -r '.sep_at // "-"')
+  created=$(printf '%s' "$meta" | jq -r '.created // false')
+  RC_FIX="delete this line from $(tilde "$RC_FILE") by hand: $RC_LINE; then run /keel:remove again."
+  dir=$(dirname "$RC_TARGET")
+  if [ "$(rc_links)" != 1 ]; then
+    RC_ERR="$(tilde "$RC_FILE") has other hard links, which keel would break by rewriting it"
+    return 1
+  fi
+  if [ ! -O "$RC_TARGET" ] || [ ! -w "$RC_TARGET" ]; then
+    RC_ERR="$(tilde "$RC_FILE") is read-only or belongs to another user"
+    return 1
+  fi
+  if [ ! -w "$dir" ]; then
+    RC_ERR="keel cannot write in $(tilde "$dir"), the folder that holds $(tilde "$RC_FILE")"
+    return 1
+  fi
+  if ! python3 -c "$RC_PY" strip "$RC_SNAP" "$RC_LINE" "$sep_at" > "$WORK/rc.after" 2>/dev/null; then
+    RC_ERR="keel could not work out $(tilde "$RC_FILE") without its line"
+    return 1
+  fi
+  RC_OP="strip"
+  if [ "$created" = true ] && [ ! -s "$WORK/rc.after" ]; then
+    RC_OP=delete
+  fi
+}
+
+rc_write() {
+  local tmp
+  rc_unchanged || return 3
+  case $RC_OP in
+    append)
+      python3 -c "$RC_PY" append "$RC_TARGET" "$RC_LINE" "$RC_SNAP" "$(rc_inode)" 2>/dev/null
+      case $? in
+        0) ;;
+        3) return 3 ;;
+        *) return 1 ;;
+      esac
+      ;;
+    create)
+      if ! python3 -c "$RC_PY" create "$RC_TARGET" "$RC_LINE" "$(new_file_mode)" 2>/dev/null; then
+        [ -e "$RC_TARGET" ] && return 3
+        return 1
+      fi
+      ;;
+    delete) rm -f "$RC_TARGET" 2>/dev/null || return 1 ;;
+    strip)
+      tmp=$(mktemp "$(dirname "$RC_TARGET")/.keel-${RC_TARGET##*/}.XXXXXX" 2>/dev/null) || return 1
+      if ! cp -p "$RC_SNAP" "$tmp" 2>/dev/null || ! cat "$WORK/rc.after" > "$tmp"; then
+        rm -f "$tmp"
+        return 1
+      fi
+      if ! rc_unchanged; then
+        rm -f "$tmp"
+        return 3
+      fi
+      mv -f "$tmp" "$RC_TARGET" 2>/dev/null || {
+        rm -f "$tmp"
+        return 1
+      }
+      ;;
+  esac
+}
+
+rc_record() {
+  state_set '.rc = [.rc[] | select(.file != $f or .target != $t or .line != $l)
+      | if .target == $t and .line == $l then .sep_at = null | .created = false else . end]
+    + [{file: $f, target: $t, line: $l, sep_at: (if $s == "sep" then ($z | tonumber) else null end),
+        created: ($o == "create")}]' \
+    --arg f "$RC_FILE" --arg t "$RC_TARGET" --arg l "$RC_LINE" --arg s "$RC_SEP" --arg z "$RC_SIZE" --arg o "$RC_OP"
+}
+
+rc_apply() {
+  local kind=$1 attempt=1 rc
+  while :; do
+    rc_load "$2" || return 1
+    "rc_plan_$kind" || return 1
+    [ "$RC_OP" = none ] && return 0
+    if [ "$kind" = add ]; then
+      rc_record || return 1
+    fi
+    rc_write
+    rc=$?
+    [ "$rc" = 0 ] && return 0
+    if [ "$rc" != 3 ]; then
+      RC_ERR="keel could not write $(tilde "$RC_FILE")"
+      [ "$kind" = add ] && RC_FIX="check its permissions and free disk space, then run this again."
+      return 1
+    fi
+    if [ "$attempt" = 2 ]; then
+      RC_ERR="$(tilde "$RC_FILE") changed while keel was editing it, twice in a row, so keel stopped"
+      [ "$kind" = add ] && RC_FIX="close editors and tools that write it, then run this again."
+      return 1
+    fi
+    attempt=2
+  done
+}
+
+alias_setup() {
+  local sh f before
+  ALIAS_SAID=""
+  RC_LINE=$(alias_line)
+  for sh in $WANT_SHELLS; do
+    f=$(rc_file_for "$sh")
+    before=$(jq -c '.rc' "$ST")
+    if ! rc_apply add "$f"; then
+      state_set '.rc = $b' --argjson b "$before"
+      err "$RC_ERR, so keel did not add its alias line there. The rest of setup is done. Fix: $RC_FIX"
+      return 1
+    fi
+    case $RC_OP in
+      none)
+        if [ "$(jq -r --arg f "$f" --arg t "$RC_TARGET" --arg l "$RC_LINE" \
+          'any(.rc[]; .file == $f and .target == $t and .line == $l)' "$ST")" != true ]; then
+          state_set '.rc += [{file: $f, target: $t, line: $l, sep_at: null, created: false}]' \
+            --arg f "$f" --arg t "$RC_TARGET" --arg l "$RC_LINE" || return 1
+        fi
+        ALIAS_SAID="$ALIAS_SAID- $(tilde "$f") already has keel's alias line.
+"
+        ;;
+      create)
+        ALIAS_SAID="$ALIAS_SAID- Created $(tilde "$f") with one line: $RC_LINE
+  /keel:remove deletes the file again while nothing else is in it.
+"
+        ;;
+      *)
+        ALIAS_SAID="$ALIAS_SAID- Added one line to $(tilde "$f"): $RC_LINE
+"
+        ;;
+    esac
+  done
+  case " $WANT_SHELLS " in
+    *" bash "*)
+      if [ "$(uname -s)" = Darwin ] && ! grep -q bashrc "$HOME/.bash_profile" 2>/dev/null; then
+        ALIAS_SAID="$ALIAS_SAID- On macOS, Terminal starts bash as a login shell, which reads ~/.bash_profile and not ~/.bashrc. Fix: add this line to ~/.bash_profile: [ -f ~/.bashrc ] && . ~/.bashrc
+"
+      fi
+      ;;
+  esac
+}
+
+rc_candidates() {
+  jq -c --arg l "$(alias_line)" --arg b "$(rc_file_for bash)" --arg z "$(rc_file_for zsh)" '
+    .rc as $r
+    | [$r[] | . + {recorded: true}]
+      + [$r[] | select(.target != .file) | .file = .target | . + {recorded: false}]
+      + ([$b, $z] | unique | map(. as $f | select(all($r[]; .file != $f or .line != $l)))
+        | map({file: ., line: $l, recorded: false}))' "$ST"
+}
+
+runs_copy() {
+  local copy
+  copy=$(launcher_copy)
+  if [ ! -f "$1" ]; then
+    python3 -c 'import os, sys
+try:
+    os.stat(sys.argv[1])
+except (FileNotFoundError, NotADirectoryError):
+    sys.exit(1)
+except OSError:
+    sys.exit(0)
+sys.exit(1)' "$1"
+    return
+  fi
+  grep -F -q -e "$copy" -e "$(tilde "$copy")" -e "$(shell_quote "$copy")" -e "$(shell_quote "$(cmd_path "$copy")")" \
+    "$1" 2>/dev/null
+  [ "$?" != 1 ]
+}
+
+rc_prune() {
+  local list n i entry keep='[]'
+  list=$(jq -c '.rc' "$ST") || return 1
+  n=$(printf '%s' "$list" | jq 'length')
+  i=0
+  while [ "$i" -lt "$n" ]; do
+    entry=$(printf '%s' "$list" | jq -c ".[$i]")
+    i=$((i + 1))
+    if runs_copy "$(printf '%s' "$entry" | jq -r '.file')" || runs_copy "$(printf '%s' "$entry" | jq -r '.target')"; then
+      keep=$(jq -c -n --argjson k "$keep" --argjson e "$entry" '$k + [$e]')
+    fi
+  done
+  state_set '.rc = $k' --argjson k "$keep"
+}
+
+alias_remove() {
+  local list n i entry f recorded
+  ALIAS_SAID=""
+  ALIAS_FILES=""
+  list=$(rc_candidates) || return 1
+  n=$(printf '%s' "$list" | jq 'length')
+  i=0
+  while [ "$i" -lt "$n" ]; do
+    entry=$(printf '%s' "$list" | jq -c ".[$i]")
+    i=$((i + 1))
+    f=$(printf '%s' "$entry" | jq -r '.file')
+    recorded=$(printf '%s' "$entry" | jq -r '.recorded')
+    RC_LINE=$(printf '%s' "$entry" | jq -r '.line')
+    ALIAS_FILES="$ALIAS_FILES$f
+"
+    if ! rc_apply remove "$f"; then
+      [ "$recorded" = true ] || [ "$RC_COUNT" != 0 ] || continue
+      err "$RC_ERR, so keel left its alias line there. Fix: $RC_FIX"
+      continue
+    fi
+    case $RC_OP in
+      strip) ALIAS_SAID="$ALIAS_SAID- Deleted keel's alias line from $(tilde "$f").
+" ;;
+      delete) ALIAS_SAID="$ALIAS_SAID- keel had created $(tilde "$f") and only its alias line was in it, so keel deleted the file.
+" ;;
+    esac
+  done
+  rc_prune
+}
+
+launcher_users() {
+  local f
+  LAUNCHER_USERS=""
+  while IFS= read -r f; do
+    if [ -n "$f" ] && runs_copy "$f"; then
+      LAUNCHER_USERS="$LAUNCHER_USERS $(tilde "$f")"
+    fi
+  done <<EOF
+$ALIAS_FILES
+EOF
+}
+
+pin_name_ok() {
+  case $1 in
+    ''|save|default|*[!a-z0-9-]*) return 1 ;;
+  esac
+  [ "${#1}" -le 40 ]
+}
+
+pin_sources() {
+  local f
+  [ -n "$KEEL_ROOT" ] || return 0
+  printf '%s\n' "$KEEL_ROOT/pins/instructions.md"
+  for f in "$KEEL_ROOT"/examples/pins/*.md; do
+    [ -f "$f" ] && printf '%s\n' "$f"
+  done
+}
+
+pin_names_of() {
+  local f n out=""
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    n=${f##*/}
+    out="$out, ${n%.md}"
+  done
+  printf '%s' "${out#, }"
+}
+
+join_names() {
+  printf '%s' "$*" | sed 's/^ *//; s/  */, /g'
+}
+
+place_new() {
+  local tmp
+  if [ -e "$2" ] || [ -L "$2" ]; then
+    return 1
+  fi
+  tmp=$(mktemp "${2%/*}/.keel-new.XXXXXX" 2>/dev/null) || return 2
+  if cp "$1" "$tmp" 2>/dev/null && chmod 644 "$tmp" && ln "$tmp" "$2" 2>/dev/null; then
+    rm -f "$tmp"
+    return 0
+  fi
+  rm -f "$tmp"
+  if [ -e "$2" ] || [ -L "$2" ]; then
+    return 1
+  fi
+  return 2
+}
+
+defaults_report() {
+  local def=$KEEL_HOME/defaults line names="" bad="" lost=""
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line#"${line%%[![:space:]]*}"}
+    line=${line%"${line##*[![:space:]]}"}
+    [ -n "$line" ] || continue
+    if pin_name_ok "$line"; then
+      names="$names $line"
+      if [ ! -f "$KEEL_HOME/pins/$line.md" ] || [ -L "$KEEL_HOME/pins/$line.md" ]; then
+        lost="$lost $line"
+      fi
+    else
+      bad="${bad:+$bad, }'$line'"
+    fi
+  done < "$def"
+  DEFAULT_NAMES=$(join_names "$names")
+  DEFAULT_BAD=$bad
+  DEFAULT_LOST=$(join_names "$lost")
+}
+
+check_pins() {
+  local lib=$KEEL_HOME/pins def=$KEEL_HOME/defaults count=0 f n missing=""
+  if [ -e "$lib" ] && [ ! -d "$lib" ]; then
+    say "pins: $(tilde "$lib") is not a folder, so setup cannot add the starter pins there. Fix: move that file elsewhere, then run setup."
+  elif [ -d "$lib" ]; then
+    for f in "$lib"/*.md; do
+      n=${f##*/}
+      n=${n%.md}
+      [ -f "$f" ] && [ ! -L "$f" ] && pin_name_ok "$n" && count=$((count + 1))
+    done
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
+      n=${f##*/}
+      [ -e "$lib/$n" ] || [ -L "$lib/$n" ] || missing="$missing ${n%.md}"
+    done <<EOF
+$(pin_sources)
+EOF
+    if [ -n "$missing" ]; then
+      say "pins: $(tilde "$lib")/ holds $count pins; setup adds the missing $(join_names "$missing") and replaces none"
+    else
+      say "pins: $(tilde "$lib")/ holds $count pins; setup changes none of them"
+    fi
+  else
+    say "pins: setup creates $(tilde "$lib")/ with the starter pin instructions and the example pins $(pin_sources | sed 1d | pin_names_of)"
+  fi
+  if [ -f "$def" ]; then
+    defaults_report
+    say "default pins: $(tilde "$def") lists ${DEFAULT_NAMES:-no pins}; setup keeps it as it is"
+    [ -n "$DEFAULT_BAD" ] && say "default pins: the pin hook skips $DEFAULT_BAD in $(tilde "$def"), which are not pin names. Fix: correct or delete those lines."
+    [ -n "$DEFAULT_LOST" ] && say "default pins: $DEFAULT_LOST has no file in $(tilde "$lib")/, so the pin hook skips it. Fix: add the file or delete the line."
+  elif [ -e "$def" ] || [ -L "$def" ]; then
+    say "default pins: $(tilde "$def") is not a readable file, so the pin hook finds no defaults. Fix: replace it with a file that lists one pin name per line."
+  else
+    say "default pins: setup creates $(tilde "$def") listing instructions"
+  fi
+  say "pins on remove: remove keeps the pin library and the default pins list"
+}
+
+pins_setup() {
+  local lib=$KEEL_HOME/pins def=$KEEL_HOME/defaults src n added="" kept="" failed="" result
+  PINS_SAID=""
+  if [ -e "$lib" ] && [ ! -d "$lib" ]; then
+    err "$(tilde "$lib") is not a folder, so keel could not set up the pin library there. Fix: move that file elsewhere, then run /keel:setup again."
+    return 1
+  fi
+  if ! mkdir -p "$lib" 2>/dev/null; then
+    err "could not create the pin library $(tilde "$lib"). Fix: make $(tilde "$KEEL_HOME") writable, then run /keel:setup again."
+    return 1
+  fi
+  while IFS= read -r src; do
+    [ -n "$src" ] || continue
+    n=${src##*/}
+    place_new "$src" "$lib/$n"
+    result=$?
+    case $result in
+      0) added="$added ${n%.md}" ;;
+      1) kept="$kept ${n%.md}" ;;
+      *) failed="$failed ${n%.md}" ;;
+    esac
+  done <<EOF
+$(pin_sources)
+EOF
+  if [ -n "$added" ]; then
+    PINS_SAID="- Pin library: $(tilde "$lib")/; setup added $(join_names "$added")${kept:+ and kept the pins that were already there}."
+  else
+    PINS_SAID="- Pin library: $(tilde "$lib")/; the starter and example pins were already there, so setup replaced none."
+  fi
+  printf 'instructions\n' > "$WORK/defaults"
+  place_new "$WORK/defaults" "$def"
+  result=$?
+  if [ "$result" = 0 ]; then
+    PINS_SAID="$PINS_SAID
+- Default pins: created $(tilde "$def"), which lists instructions; those pins are on in every new session."
+  elif [ "$result" = 1 ] && [ -f "$def" ]; then
+    defaults_report
+    PINS_SAID="$PINS_SAID
+- Default pins: $(tilde "$def") kept as it is; it lists ${DEFAULT_NAMES:-no pins}."
+  else
+    failed="$failed defaults"
+  fi
+  PINS_SAID="$PINS_SAID
+  Switch pins with #pin <name> and #unpin <name>; #pins lists them. /keel:remove keeps the library and the defaults list."
+  if [ -n "$failed" ]; then
+    err "could not place $(join_names "$failed") in $(tilde "$KEEL_HOME"). Fix: make $(tilde "$lib") and $(tilde "$KEEL_HOME") writable (and make sure $(tilde "$def") is a file), then run /keel:setup again."
+    return 1
+  fi
+}
+
+pins_kept() {
+  local lib=$KEEL_HOME/pins def=$KEEL_HOME/defaults parts=""
+  if [ -e "$lib" ] || [ -L "$lib" ]; then
+    parts="your pin library $(tilde "$lib")/"
+  fi
+  if [ -e "$def" ] || [ -L "$def" ]; then
+    parts="${parts:+$parts and }your default pins list $(tilde "$def")"
+  fi
+  [ -n "$parts" ] && say "- Kept $parts: keel never deletes your pins. Delete them by hand if you want them gone."
+  return 0
+}
+
+check_window() {
+  local models
+  say "autoCompactWindow now: $(jq -c 'if has("autoCompactWindow") then .autoCompactWindow else "(not set)" end' "$CUR")"
+  models=$(jq -r '[(.modelSettings // {}) | objects | to_entries[]
+    | select(.value | type == "object" and has("autoCompactWindow")) | .key] | join(", ")' "$CUR" 2>/dev/null)
+  if [ -n "$models" ]; then
+    say "note: modelSettings in $(tilde "$SETTINGS") sets its own window for $models, which wins over autoCompactWindow for those models"
+  fi
+  if [ -n "${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-}" ]; then
+    say "note: CLAUDE_CODE_AUTO_COMPACT_WINDOW=$CLAUDE_CODE_AUTO_COMPACT_WINDOW is set in this environment, and it wins over every autoCompactWindow setting"
+  fi
+  say "window: setup leaves autoCompactWindow as it is; with --auto-compact-window=N (N from $KEEL_MIN_WINDOW to $KEEL_MAX_WINDOW tokens) it sets it, and /keel:remove puts back the value from before"
+}
+
+check_shell() {
+  local p sh f
+  p=$(link_path)
+  link_state
+  case $LINK_STATE in
+    keel) say "launcher: linked ($(tilde "$p") -> $(tilde "$(launcher_copy)"))" ;;
+    missing) say "launcher: can link $(tilde "$p") to $(tilde "$(launcher_copy)") (--launcher)" ;;
+    *) say "launcher: unavailable: $(link_unavailable). $(link_fix)" ;;
+  esac
+  if ! bin_on_path; then
+    say "note: $(tilde "${p%/*}") is not on PATH here, so a shell finds claude-tmux by name only after it is added there; the alias works without it"
+  fi
+  RC_LINE=$(alias_line)
+  say "alias line: $RC_LINE"
+  for sh in bash zsh; do
+    f=$(rc_file_for "$sh")
+    if ! rc_load "$f"; then
+      say "alias $sh: unavailable: $RC_ERR. Fix: $RC_FIX"
+    elif [ "$RC_COUNT" != 0 ]; then
+      say "alias $sh: already in $(tilde "$f")"
+    elif ! rc_plan_add; then
+      say "alias $sh: unavailable: $RC_ERR. Fix: $RC_FIX"
+    elif [ "$RC_OP" = create ]; then
+      say "alias $sh: can create $(tilde "$f") holding only that line (--alias=$sh)"
+    else
+      say "alias $sh: can append one line to $(tilde "$f") (--alias=$sh)"
+    fi
+  done
+}
+
+shell_prepare() {
+  local sh f
+  if [ "$WANT_LAUNCHER" = 1 ]; then
+    link_state
+    case $LINK_STATE in
+      keel|missing) ;;
+      *)
+        err "$(link_unavailable). Nothing was changed. $(link_fix)"
+        return 1
+        ;;
+    esac
+  fi
+  RC_LINE=$(alias_line)
+  for sh in $WANT_SHELLS; do
+    f=$(rc_file_for "$sh")
+    if ! rc_load "$f" || ! rc_plan_add; then
+      err "$RC_ERR, so keel cannot add its alias line there. Nothing was changed. Fix: $RC_FIX"
+      return 1
+    fi
+  done
+}
+
+cmd_check() {
+  require_tools || return 1
+  preflight
+  say "keel check (nothing is changed by this check)"
+  say "config folder: $(tilde "$CONFIG_DIR")"
+  if [ -n "$JQ_TOO_OLD" ]; then
+    say "$PREFLIGHT_LINES"
+    printf '%s' "$PREFLIGHT_BLOCKERS"
+    say "ready: no"
+    return 1
+  fi
+  settings_load || return 1
+  state_load || return 1
+  local desc
+  if [ "$S_EXISTS" = true ]; then desc="exists"; else desc="missing; setup creates it"; fi
+  [ "$S_LINK" = true ] && desc="$desc; a symlink to $(tilde "$S_TARGET"), keel writes through the link"
+  say "settings file: $(tilde "$SETTINGS") ($desc)"
+  say "$PREFLIGHT_LINES"
+  if [ "$(jq -r '.pending != null' "$ST")" = true ]; then
+    say "unfinished: an earlier keel run stopped halfway; setup or remove settles it first"
+    state_settle auto dry || return 1
+  fi
+  say "statusLine now: $(jq -c 'if has("statusLine") then .statusLine else "(not set)" end' "$CUR")"
+  local unwritable
+  if ! unwritable=$(settings_writable 2>&1); then
+    PREFLIGHT_BLOCKERS="${PREFLIGHT_BLOCKERS}blocked: ${unwritable#keel: }
+"
+  fi
+  setup_want
+  REPLACE_TOKEN=""
+  local words
+  if ! plan_setup 2>/dev/null; then
+    if [ "$(jq -r '.block.kind // ""' "$PLANF" 2>/dev/null)" = confirm ]; then
+      words=$(line_words)
+      say "setup would: replace this statusLine with keel's status line ($(tilde "$KEEL_HOME/statusline"))${words:+, $words}; /keel:remove puts the current one back"
+      say "confirm: statusLine (ask the user; if they agree, run setup with --replace-statusline=$(statusline_token))"
+    else
+      PREFLIGHT_BLOCKERS="${PREFLIGHT_BLOCKERS}blocked: $(setup_block_message)
+"
+    fi
+  elif plan_has_ops; then
+    words=$(line_words)
+    say "setup would: set statusLine to keel's status line ($(tilde "$KEEL_HOME/statusline"))${words:+, $words}; /keel:remove undoes it"
+  else
+    say "setup would: keep statusLine (it already runs keel's status line) and refresh keel's files"
+  fi
+  check_window
+  check_shell
+  check_pins
+  if [ -n "$PREFLIGHT_BLOCKERS" ]; then
+    printf '%s' "$PREFLIGHT_BLOCKERS"
+    say "ready: no"
+    return 1
+  fi
+  say "ready: yes"
+}
+
+install_files() {
+  local src dst tmp name
+  mkdir -p "$KEEL_HOME" 2>/dev/null || {
+    err "could not create $(tilde "$KEEL_HOME"). Nothing was changed. Fix: make $(tilde "$CONFIG_DIR") writable, then run this again."
+    return 1
+  }
+  for name in $KEEL_HOME_FILES; do
+    case $name in
+      statusline) src="$KEEL_ROOT/scripts/statusline" ;;
+      claude-tmux) src="$KEEL_ROOT/scripts/claude-tmux" ;;
+      remove.sh) src="$KEEL_ROOT/scripts/keel" ;;
+    esac
+    dst="$KEEL_HOME/$name"
+    if [ -d "$dst" ]; then
+      err "$(tilde "$dst") is a folder, where keel needs its own file. Nothing in settings.json was changed. Fix: move that folder elsewhere, then run this again."
+      return 1
+    fi
+    tmp=$(mktemp "$KEEL_HOME/.$name.XXXXXX" 2>/dev/null) || tmp=""
+    if [ -z "$tmp" ] || ! cp "$src" "$tmp" || ! chmod 755 "$tmp" || ! mv -f "$tmp" "$dst"; then
+      [ -n "$tmp" ] && rm -f "$tmp"
+      err "could not place $(tilde "$dst"). Nothing in settings.json was changed. Fix: make $(tilde "$KEEL_HOME") writable, then run this again."
+      return 1
+    fi
+  done
+}
+
+setup_prepare() {
+  local arg want_bash="" want_zsh=""
+  REPLACE_TOKEN=""
+  WANT_LAUNCHER=0
+  WANT_WINDOW=""
+  for arg in "$@"; do
+    case $arg in
+      --replace-statusline=?*) REPLACE_TOKEN=${arg#*=} ;;
+      --replace-statusline|--replace-statusline=)
+        err "--replace-statusline needs the value keel check prints on its confirm: line, so that the user's yes applies to the statusLine they saw. Nothing was changed. Fix: run keel check, show the user the statusLine and ask, then run setup with the flag exactly as check prints it."
+        return 2
+        ;;
+      --launcher) WANT_LAUNCHER=1 ;;
+      --alias=bash) want_bash=1 ;;
+      --alias=zsh) want_zsh=1 ;;
+      --alias=bash,zsh|--alias=zsh,bash) want_bash=1; want_zsh=1 ;;
+      --alias|--alias=*)
+        err "--alias takes bash, zsh or bash,zsh: the shells whose rc file gets keel's one alias line. Got '$arg'. Nothing was changed. Fix: run setup with --alias=bash, --alias=zsh or --alias=bash,zsh, or leave the option out."
+        return 2
+        ;;
+      --auto-compact-window=*)
+        WANT_WINDOW=${arg#*=}
+        if ! window_ok "$WANT_WINDOW"; then
+          err "--auto-compact-window needs a whole number of tokens from $KEEL_MIN_WINDOW to $KEEL_MAX_WINDOW, for example 350000 (the sizes Claude Code accepts for autoCompactWindow). Got '$WANT_WINDOW'. Nothing was changed. Fix: run setup again with such a number, or leave the option out to keep autoCompactWindow as it is."
+          return 2
+        fi
+        ;;
+      --auto-compact-window)
+        err "--auto-compact-window needs a whole number of tokens from $KEEL_MIN_WINDOW to $KEEL_MAX_WINDOW, for example --auto-compact-window=350000. Nothing was changed. Fix: run setup again with such a number, or leave the option out."
+        return 2
+        ;;
+      *) err "unknown option '$arg' for setup. Usage: keel setup [--replace-statusline=<value from keel check>] [--launcher] [--alias=bash|zsh|bash,zsh] [--auto-compact-window=N]"; return 2 ;;
+    esac
+  done
+  WANT_SHELLS="${want_bash:+bash }${want_zsh:+zsh}"
+  if [ "$KEEL_OFFLINE" = 1 ]; then
+    err "this copy only removes keel. To set keel up, run /keel:setup in Claude Code."
+    return 2
+  fi
+  local missing="" name
+  for name in scripts/statusline scripts/render-statusline.sh scripts/claude-tmux scripts/keel pins/instructions.md; do
+    [ -f "$KEEL_ROOT/$name" ] || missing="$missing $name"
+  done
+  if [ -n "$missing" ]; then
+    err "keel's plugin files are incomplete in $(tilde "$KEEL_ROOT") (missing:$missing). Nothing was changed. Fix: reinstall keel: claude plugin uninstall $KEEL_ID && claude plugin install $KEEL_ID"
+    return 1
+  fi
+  require_tools || return 1
+  preflight
+  if [ -n "$PREFLIGHT_BLOCKERS" ]; then
+    err "setup stopped before changing anything:"
+    printf '%s' "$PREFLIGHT_BLOCKERS" >&2
+    return 1
+  fi
+  mkdir -p "$CONFIG_DIR" 2>/dev/null
+  take_lock || return 1
+  load_all || return 1
+  setup_want
+  plan_setup || return 1
+  shell_prepare || return 1
+  install_files
+}
+
+cmd_setup() {
+  setup_prepare "$@" || return
+  local before words failed=0
+  apply_plan setup || return 1
+  LINK_DONE=""
+  ALIAS_SAID=""
+  pins_setup || failed=1
+  if [ "$WANT_LAUNCHER" = 1 ]; then
+    launcher_link || failed=1
+  fi
+  if [ -n "$WANT_SHELLS" ]; then
+    alias_setup || failed=1
+  fi
+  before=$(plan_get '(.records.statusLine // .direct.statusLine // null) | if . == null then null else .before end')
+  if [ "$failed" = 1 ]; then
+    say "keel: set up, except the part above."
+  else
+    say "keel: set up."
+  fi
+  say "- statusLine runs $(tilde "$KEEL_HOME/statusline"), which shows keel's status line while the plugin and its statusline option are on."
+  words=$(line_words)
+  [ -n "$words" ] && say "- keel's statusLine is $(plan_get '.line.value'): $words. You may change or delete padding and refreshInterval on keel's line; /keel:remove still puts back the one from before."
+  if [ "$before" = "null" ]; then
+    say "- statusLine already ran keel's status line; keel refreshed its files."
+  elif [ "$(printf '%s' "$before" | jq -r '.set')" = true ]; then
+    say "- Before keel: $(show_value "$before"). /keel:remove puts it back."
+  else
+    say "- Before keel: statusLine was not set. /keel:remove deletes it again."
+  fi
+  setup_window_lines
+  say "- claude-tmux: $(tilde "$(launcher_copy)") starts claude in tmux with KEEL_AUTOTYPE=1, so keel can type /compact for you there."
+  command -v ps >/dev/null 2>&1 || say "- ps is missing, so keel cannot type /compact for you or see the --autocompact flag of claude. Fix: $(os_install ps)."
+  case $LINK_DONE in
+    linked) say "- Linked $(tilde "$(link_path)") to it. /keel:remove deletes the link." ;;
+    already) say "- $(tilde "$(link_path)") already links to it." ;;
+  esac
+  if [ -n "$LINK_DONE" ] && ! bin_on_path; then
+    say "- $(tilde "${HOME}/.local/bin") is not on your PATH, so your shell does not find claude-tmux by name yet. Fix: add this line to your shell's rc file: export PATH=\"\$HOME/.local/bin:\$PATH\" (or use the alias)."
+  fi
+  if [ -n "$ALIAS_SAID" ]; then
+    printf '%s' "$ALIAS_SAID"
+    say "  The alias works in new terminals; in an open one, run: source <that rc file>"
+  fi
+  [ -n "$PINS_SAID" ] && say "$PINS_SAID"
+  if [ -n "$BACKUP" ]; then
+    say "- Backup of settings.json: $(tilde "$BACKUP")"
+  elif [ "$FILE_OP" = create ]; then
+    say "- $(tilde "$SETTINGS") did not exist; keel created it, and /keel:remove deletes it again if nothing else is added."
+  fi
+  say "- keel's files: $(tilde "$KEEL_HOME")/ (statusline, claude-tmux, remove.sh, state.json)"
+  say "The status line appears with the next message. To undo: /keel:remove, or $(cmd_path "$KEEL_HOME/remove.sh") after the plugin is uninstalled."
+  return "$failed"
+}
+
+setup_window_lines() {
+  local before
+  [ -n "$WANT_WINDOW" ] || return 0
+  before=$(plan_get '(.records.autoCompactWindow // .direct.autoCompactWindow // null) | if . == null then null else .before end')
+  if [ "$before" != null ] && [ "$(printf '%s' "$before" | jq -r '.set')" = true ]; then
+    say "- autoCompactWindow is now $WANT_WINDOW (before keel: $(show_value "$before")). /keel:remove puts that back."
+  elif [ "$before" != null ]; then
+    say "- autoCompactWindow is now $WANT_WINDOW (before keel it was not set). /keel:remove deletes it again."
+  elif [ "$(jq -r '.keys.autoCompactWindow != null' "$ST")" = true ]; then
+    say "- autoCompactWindow is $WANT_WINDOW, as keel set it before. /keel:remove puts back $(show_value "$(jq -c '.keys.autoCompactWindow.before' "$ST")")."
+  else
+    say "- autoCompactWindow was already $WANT_WINDOW, so keel left it as it is; /keel:remove leaves it too."
+  fi
+}
+
+delete_keel_files() {
+  local name failed=""
+  for name in $KEEL_HOME_FILES state.json; do
+    if [ -e "$KEEL_HOME/$name" ] || [ -L "$KEEL_HOME/$name" ]; then
+      rm -f "$KEEL_HOME/$name" 2>/dev/null || failed="$failed $(tilde "$KEEL_HOME/$name")"
+    fi
+  done
+  if [ -n "$failed" ]; then
+    err "settings.json is done, but keel could not delete:$failed. Fix: delete it by hand (it is not a plain file, so check what is there first), then run this again."
+    return 1
+  fi
+  rmdir "$KEEL_HOME" 2>/dev/null
+  return 0
+}
+
+remove_next_steps() {
+  say "To finish removing keel: claude plugin uninstall $KEEL_ID, then claude plugin marketplace remove keel (skip what you already did)."
+}
+
+remove_prepare() {
+  if [ $# -gt 0 ]; then
+    err "unknown option '$1' for remove. Usage: keel remove"
+    return 2
+  fi
+  require_tools || return 1
+  if [ -d "$CONFIG_DIR" ]; then
+    take_lock || return 1
+  fi
+  NO_STATE=false
+  if [ ! -e "$STATE" ]; then
+    NO_STATE=true
+    STATE_EPHEMERAL=true
+    state_load || return 1
+    settings_load
+    return
+  fi
+  load_all || return 1
+  plan_remove
+}
+
+shim_in_use() {
+  local cmd short quoted
+  cmd=$(jq -r '(.statusLine | objects | .command | strings) // ""' "$CUR")
+  short=$(tilde "$KEEL_HOME/statusline")
+  quoted=$(shell_quote "$KEEL_HOME/statusline")
+  case $cmd in
+    *"$KEEL_HOME/statusline"*|*"$short"*|*"$quoted"*) return 0 ;;
+  esac
+  return 1
+}
+
+shell_undo() {
+  launcher_unlink || return 1
+  alias_remove || return 1
+  launcher_users
+  if [ -n "$LAUNCHER_USERS" ]; then
+    [ -n "$LINK_SAID" ] && say "$LINK_SAID"
+    [ -n "$ALIAS_SAID" ] && printf '%s' "$ALIAS_SAID"
+    err "keel kept its files in $(tilde "$KEEL_HOME"), because$LAUNCHER_USERS still runs keel's claude-tmux there and deleting it would break that. Fix: delete or change that line (keel's own line ends with '$KEEL_ALIAS_MARK'), then run /keel:remove again."
+    return 1
+  fi
+}
+
+cmd_remove() {
+  remove_prepare "$@" || return
+  if [ "$NO_STATE" = true ]; then
+    if shim_in_use; then
+      err "$(tilde "$STATE") is missing, so keel does not know what statusLine was before. Nothing was changed. Fix: delete statusLine from $(tilde "$SETTINGS") or restore it from a settings.json.bak-keel-* backup in $(tilde "$CONFIG_DIR"), then run this again."
+      return 1
+    fi
+    shell_undo || return 1
+    delete_keel_files || return 1
+    say "keel: nothing to undo in $(tilde "$SETTINGS"); keel's files in $(tilde "$KEEL_HOME") are gone."
+    [ -n "$LINK_SAID" ] && say "$LINK_SAID"
+    [ -n "$ALIAS_SAID" ] && printf '%s' "$ALIAS_SAID"
+    pins_kept
+    remove_next_steps
+    return 0
+  fi
+  local restored left
+  apply_plan remove || return 1
+  restored=$(plan_get '.ops | to_entries | map(.key + " -> " + (if .value.set then (.value.value | tojson) else "(not set)" end)) | join("; ")' | jq -r .)
+  left=$(plan_get '.left')
+  settings_load || return 1
+  if shim_in_use; then
+    err "the statusLine in $(tilde "$SETTINGS") still runs keel's status line, so keel kept its files; deleting them would break it. Fix: set statusLine to the value you want, or run /keel:remove again if it now runs keel's own command (keel then puts back the one from before setup); earlier values are also in the settings.json.bak-keel-* backups in $(tilde "$CONFIG_DIR")."
+    return 1
+  fi
+  shell_undo || return 1
+  delete_keel_files || return 1
+  say "keel: removed."
+  [ -n "$LINK_SAID" ] && say "$LINK_SAID"
+  [ -n "$ALIAS_SAID" ] && printf '%s' "$ALIAS_SAID"
+  if [ -n "$restored" ]; then
+    if [ "$FILE_OP" = delete ]; then
+      say "- keel had created $(tilde "$SETTINGS") and nothing else was in it, so keel deleted it."
+    else
+      say "- Put back in $(tilde "$SETTINGS"): $restored"
+    fi
+  fi
+  printf '%s' "$left" | jq -r '.[] | "- \(.key) was changed after setup (now \(if .now.set then (.now.value | tojson) else "not set" end)), so keel left it as it is. Before keel it was \(if .before.set then (.before.value | tojson) else "not set" end); set it by hand if you want that back."'
+  [ -n "$BACKUP" ] && say "- Backup of settings.json before this removal: $(tilde "$BACKUP")"
+  say "- Deleted keel's files in $(tilde "$KEEL_HOME")."
+  pins_kept
+  remove_next_steps
+}
+
+usage() {
+  cat <<EOF
+Usage:
+  keel check                          report what setup would change; changes nothing
+  keel setup [options]                set up keel's status line and copy claude-tmux into keel's folder
+    --replace-statusline=V            replace the user's statusLine (V is the value keel check prints after the user agrees)
+    --launcher                        link ~/.local/bin/claude-tmux to keel's copy
+    --alias=bash|zsh|bash,zsh         append one alias claude=claude-tmux line to ~/.bashrc and/or ~/.zshrc
+    --auto-compact-window=N           set autoCompactWindow to N tokens (100000 to 1000000)
+  keel remove                         undo what setup changed
+  <config>/keel/remove.sh             the same remove, usable after the plugin is uninstalled
+EOF
+}
+
+keel_main() {
+  keel_init || return 1
+  trap keel_cleanup EXIT
+  trap 'exit 130' INT TERM HUP
+  local cmd=${1:-}
+  if [ -z "$cmd" ]; then
+    if [ "$KEEL_OFFLINE" = 1 ]; then cmd=remove; else cmd=help; fi
+  else
+    shift
+  fi
+  case $cmd in
+    check) cmd_check "$@" ;;
+    setup) cmd_setup "$@" ;;
+    remove) cmd_remove "$@" ;;
+    help|-h|--help) usage ;;
+    *) err "unknown command '$cmd'."; usage >&2; return 2 ;;
+  esac
+}
+
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  keel_main "$@"
+  exit $?
+fi

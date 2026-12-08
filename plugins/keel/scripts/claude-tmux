@@ -1,0 +1,113 @@
+#!/bin/sh
+KEEL_AUTOTYPE=1
+export KEEL_AUTOTYPE
+
+note() {
+  printf 'claude-tmux: %s\n' "$*" >&2
+}
+
+claude_path=$(command -v claude 2>/dev/null) || claude_path=""
+case $claude_path in
+  /*) ;;
+  ?*) claude_path=$PWD/$claude_path ;;
+esac
+if [ ! -f "$claude_path" ] || [ ! -x "$claude_path" ]; then
+  note "claude is not on your PATH, so there is nothing to start. Fix: install Claude Code (https://code.claude.com/docs/en/setup), or add the folder that holds claude to PATH."
+  exit 127
+fi
+if cmp -s "$claude_path" "$0" 2>/dev/null; then
+  note "the claude on your PATH ($claude_path) is claude-tmux itself, so it would start itself forever. Fix: let claude be Claude Code again and use the alias that keel setup offers (alias claude=claude-tmux) instead of a link named claude."
+  exit 1
+fi
+
+interactive() {
+  [ -z "${TMUX:-}" ] || return 1
+  [ -t 0 ] && [ -t 1 ] || return 1
+  for arg in "$@"; do
+    case $arg in
+      --dangerously-skip-permissions|--allow-dangerously-skip-permissions) ;;
+      daemon) return 1 ;;
+      *) break ;;
+    esac
+  done
+  case ${1:-} in
+    [a-z]*)
+      case $1 in
+        *[!a-z0-9-]*) ;;
+        *) return 1 ;;
+      esac
+      ;;
+  esac
+  for arg in "$@"; do
+    case $arg in
+      --) return 0 ;;
+      -p|--print|--print=*|-v|--version|-h|--help|--bg|--background|--cloud|--cloud=*|--remote|--remote=*|--desktop|--tmux|--tmux=*|--init-only) return 1 ;;
+      agents|apply-project-settings|attach|auth|auto-mode|design-login|doctor|gateway|import|import-conversations|install|logs|mcp|plugin|plugins|project|purge|remote-control|rc|remote|sync|bridge|respawn|rm|sandbox|self-hosted-agent-proxy|self-hosted-runner|setup-token|stop|kill|ultrareview|update|upgrade|workspace-trust|worktree-hook) return 1 ;;
+      edit-chrome-settings|edit-hook|edit-memory-settings|edit-permission-rules|edit-sandbox-settings|edit-skill-overrides) return 1 ;;
+      --*) ;;
+      -*[!A-Za-z]*) ;;
+      -*[pvh]*) return 1 ;;
+    esac
+  done
+  return 0
+}
+
+if ! interactive "$@"; then
+  exec "$claude_path" "$@"
+fi
+if ! command -v tmux >/dev/null 2>&1; then
+  note "tmux is not installed, so claude runs without it and keel does not type /compact for you. Fix: install tmux (brew install tmux, or sudo apt install tmux)."
+  exec "$claude_path" "$@"
+fi
+version=$(tmux -V 2>/dev/null)
+version=${version#tmux }
+version=${version#next-}
+major=${version%%.*}
+case $major in
+  ''|*[!0-9]*) ;;
+  *)
+    if [ "$major" -lt 3 ]; then
+      note "tmux $version is older than 3.0, which claude-tmux needs to pass your arguments on unchanged, so claude runs without tmux. Fix: update tmux."
+      exec "$claude_path" "$@"
+    fi
+    ;;
+esac
+
+safe=$(LC_ALL=C printf '%.32s' "${PWD##*/}" | LC_ALL=C tr -c 'A-Za-z0-9_-' '-')
+[ -n "$safe" ] || safe=claude
+socket="keel-$safe-$$"
+n=0
+while tmux -L "$socket" list-sessions >/dev/null 2>&1; do
+  n=$((n + 1))
+  socket="keel-$safe-$$-$n"
+done
+session="claude-$safe"
+set -- "$claude_path" "$@"
+for arg do
+  shift
+  case $arg in
+    *\;) arg="${arg%;}\\;" ;;
+  esac
+  set -- "$@" "$arg"
+done
+status_file=""
+trap '[ -z "$status_file" ] || rm -f "$status_file"; exit 129' HUP
+trap '[ -z "$status_file" ] || rm -f "$status_file"; exit 143' TERM
+status_file=$(mktemp "${TMPDIR:-/tmp}/keel-status.XXXXXX" 2>/dev/null || mktemp /tmp/keel-status.XXXXXX 2>/dev/null) || status_file=""
+saved_tty=$(stty -g 2>/dev/null) || saved_tty=""
+tmux -L "$socket" set-option -g destroy-unattached on \; set-option -g exit-empty on \; \
+  new-session -s "$session" -n claude /bin/sh -c 'f=$1; shift; trap : INT QUIT; "$@"; s=$?; if [ -n "$f" ] && [ -f "$f" ]; then printf "%s\n" "$s" > "$f"; fi; exit "$s"' sh "$status_file" "$@"
+status=$?
+[ "$status" -eq 0 ] || [ -z "$saved_tty" ] || stty "$saved_tty" 2>/dev/null
+claude_status=""
+if [ -n "$status_file" ]; then
+  read -r claude_status 2>/dev/null < "$status_file"
+  rm -f "$status_file"
+fi
+if tmux -L "$socket" has-session -t "=$session" 2>/dev/null; then
+  note "claude still runs in tmux in the background (the session was detached). Reattach: tmux -L $socket attach"
+  exit "$status"
+fi
+[ -z "$claude_status" ] || exit "$claude_status"
+[ "$status" -ne 0 ] || note "claude has ended with its tmux session. To pick up the conversation again: claude --continue"
+exit "$status"

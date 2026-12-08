@@ -1,0 +1,66 @@
+name: Install problem
+description: keel does not install, set up, show its status line or remove cleanly
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please do not paste tokens, API keys or your `settings.json`: every field below asks only for what keel needs. Of your settings, `keel check` shows only your `statusLine` and `autoCompactWindow`; remove anything private from them before you paste.
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - macOS
+        - Linux
+        - WSL
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: os-version
+    attributes:
+      label: OS version and distribution
+      placeholder: macOS 15.5, Ubuntu 24.04, Debian 13 under WSL 2, ...
+    validations:
+      required: true
+  - type: input
+    id: shell
+    attributes:
+      label: Shell
+      placeholder: bash 5.2, zsh 5.9, ...
+    validations:
+      required: true
+  - type: input
+    id: claude-version
+    attributes:
+      label: Claude Code version
+      description: The output of `claude --version`.
+      placeholder: 2.1.334 (Claude Code)
+    validations:
+      required: true
+  - type: textarea
+    id: keel-check
+    attributes:
+      label: Output of keel check
+      description: |
+        `keel check` changes nothing. In Claude Code, `/keel:setup` prints it first and waits for your answer. From your shell, run:
+        `p=$(jq -r '.plugins["keel@keel"][0].installPath // empty' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/installed_plugins.json")`
+        then `k="$p/scripts/keel"; [ -f "$k" ] || k="$p/bin/keel"; if [ -n "$p" ]; then "$k" check; else echo "keel is not installed"; fi`
+        If keel is not installed, write that instead.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: The command or step you ran, what you expected, and what you saw instead (the exact message, with any token or private path removed).
+    validations:
+      required: true
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Before you submit
+      options:
+        - label: I removed tokens, API keys and private paths, and did not paste my settings.json.
+          required: true

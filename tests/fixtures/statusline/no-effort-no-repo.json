@@ -1,0 +1,26 @@
+{
+  "cwd": "__HOME__/work/misc/notes",
+  "model": {
+    "id": "claude-sonnet-5-5",
+    "display_name": "Sonnet"
+  },
+  "workspace": {
+    "current_dir": "__HOME__/work/misc/notes"
+  },
+  "context_window": {
+    "context_window_size": 200000,
+    "used_percentage": 71,
+    "current_usage": {
+      "input_tokens": 1500,
+      "output_tokens": 10,
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 140500
+    }
+  },
+  "rate_limits": {
+    "five_hour": {
+      "used_percentage": 10,
+      "resets_at": 1762001800
+    }
+  }
+}

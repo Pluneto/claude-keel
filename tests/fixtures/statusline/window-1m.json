@@ -1,0 +1,22 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000004",
+  "transcript_path": "/work/transcripts/00000000-0000-4000-8000-000000000004.jsonl",
+  "cwd": "/work/example-app",
+  "model": { "id": "claude-opus-5-5[1m]", "display_name": "Opus (1M context)" },
+  "workspace": { "current_dir": "/work/example-app", "project_dir": "/work/example-app", "added_dirs": [] },
+  "version": "2.1.334",
+  "context_window": {
+    "total_input_tokens": 420000,
+    "total_output_tokens": 2500,
+    "context_window_size": 1000000,
+    "used_percentage": 42,
+    "remaining_percentage": 58,
+    "current_usage": { "input_tokens": 10000, "output_tokens": 2500, "cache_creation_input_tokens": 10000, "cache_read_input_tokens": 400000 }
+  },
+  "exceeds_200k_tokens": true,
+  "effort": { "level": "medium" },
+  "rate_limits": {
+    "five_hour": { "used_percentage": 5, "resets_at": 1762007830 },
+    "seven_day": { "used_percentage": 97.6, "resets_at": 1762274000 }
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "cwd": "__HOME__/code/lantern",
+  "model": {
+    "id": "claude-opus-5-5",
+    "display_name": "Opus"
+  },
+  "workspace": {
+    "current_dir": "__HOME__/code/lantern"
+  },
+  "effort": {
+    "level": "high"
+  },
+  "context_window": {
+    "context_window_size": 1000000,
+    "used_percentage": 12,
+    "current_usage": {
+      "input_tokens": 1000,
+      "output_tokens": 100,
+      "cache_creation_input_tokens": 20000,
+      "cache_read_input_tokens": 99000
+    }
+  },
+  "rate_limits": {
+    "five_hour": {
+      "used_percentage": 100,
+      "resets_at": 1761999000
+    },
+    "seven_day": {
+      "used_percentage": 40,
+      "resets_at": 1762419600
+    }
+  }
+}

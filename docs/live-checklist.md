@@ -1,0 +1,107 @@
+# Live checklist
+
+The checks CI cannot run, because they need a logged-in Claude Code. The maintainer runs them before a release, on macOS or Linux, in a Claude Code at least as new as the README's minimum. Write the date, the Claude Code version, the OS and each result (pass, or what happened) in the release PR.
+
+Before you start:
+
+- Use a logged-in Claude Code where keel is neither installed nor set up: run the README's removal first, or `export CLAUDE_CONFIG_DIR=<a fresh folder>` in every shell you use for this checklist (so `claude`, `claude plugin` and `claude-tmux` all see it), log in there, and read `~/.claude` below as that folder.
+- If you have no `statusLine`, add `"statusLine": {"type": "command", "command": "echo before-keel", "padding": 1}` to `~/.claude/settings.json` (item 10 takes it out again).
+- Then back up `~/.claude/settings.json`, your rc files and `~/.claude/keel/` if it exists.
+- Have tmux 3.0 or later installed.
+- Make a scratch git repository (`git init`) and start every session from it, in a terminal at least 110 columns wide.
+
+## 1. The setup dialog with an existing status line
+
+1. Install with the README's command, start `claude`, run `/keel:setup`.
+2. Answer: yes to replacing the status line, yes to the launcher link, no to the alias, leave the window as it is.
+
+Expected: Claude shows the `keel check` output unchanged, then asks all choices in one message and shows your current `statusLine` with what keel keeps of it: the `setup would:` line names its valid `padding` and `refreshInterval`, and `refreshInterval 60` when it has none. keel's new `statusLine` in `settings.json` holds exactly those. Setup prints `keel: set up.`, the line `Before keel: …` with your old value, and a backup path `settings.json.bak-keel-…` that exists. Nothing in `settings.json` changed except `statusLine`.
+
+## 2. The status line in a real session
+
+1. Send any message.
+2. Make the terminal about 80 columns wide and send another message; then about 50 columns, and send one more.
+3. Only on a Pro or Max plan, and if keel's `statusLine` in `settings.json` has `"refreshInterval": 60` (a carried value of yours may be longer): make the terminal wide again, send a message, note the `5h` countdown (it must show more than five minutes), and wait two minutes without typing.
+4. Only on Claude Code 2.1.336 or later, with **Compaction nudge (tokens)** empty or `0`: end the session, and from the scratch folder start `claude --settings '{"autoCompactWindow": 100000}'` (keel's hook cannot read `--settings` JSON, so without the status line's window it would nudge at 150K or later). Run `/autocompact` with no value and close it with Esc. Ask Claude to read a few large files until the context passes 60,000 tokens, one or two files per message, and stop typing. Then run `cat ~/.claude/live-state/*.window ~/.claude/live-state/*.nudge-at` (the newest session's files) and end the session.
+
+Expected: after the first message, two lines, as in the README's picture. Line 1: the model as its family and version (such as `Opus 5.5`), the effort, the folder as `~/name` or `~/…/two/parts`, and `⎇` with the branch. Line 2: `ctx` with a bar, the percent and the tokens as `used/size`; then `5h` and `week`, each with a bar and `% left`; the `5h` reset as a countdown (such as `↻ 2h14m`) and the `week` reset as your local weekday and time (such as `↻ Thu 09:00`), both matching your clock. On an API key, both limits show `░░░░░░░░░░ –`. Colour only where a warning applies (context from 70%, a limit under 25% left). At about 80 columns the bars are gone; at about 50 the token counts and `left` are gone too and `week` reads `wk`; line 1 shows only the folder's name when the path does not fit. If one of your limit windows has reset since you last used Claude, that meter shows `–` until Claude Code sends the new window, never the old percent. (3) The `5h` countdown goes down while you wait, without a message: keel's `statusLine` has `"refreshInterval": 60`. (4) `/autocompact` reports a 100k window. From 10% on, line 2 reads `…/100k`; after the first message the `│` can sit in the bar's last cell (keel's own estimate: the status line records the window just after keel's hook has run), and from the next message on it is in its seventh cell (60% to 70%) and, at about 80 columns, the line says `nudge 60k`. The `.window` file holds `100000` and the model's id, the `.nudge-at` file `60000`. The nudge comes at the end of the turn in which the line passes `60k`, with that turn's token count, and never at 150K or later. The tick is accurate to its cell: the fill starts covering it from about 61%. To see the tick below the fill, run the `/compact` line and send one more message.
+
+## 3. Switching a part off, and when it applies
+
+1. `/config` → keel → **Status line** off. Send a message.
+2. Turn it on again. Then **Pins** off, and send `#pins` alone.
+3. Turn **Pins** on again. In another terminal run `claude plugin disable keel@keel`, then `/reload-plugins` in the session, and send a message. Then `claude plugin enable keel@keel` and `/reload-plugins`.
+
+Expected: (1) the status line becomes one dim `keel: keel's status line is off …` line with the next update. (2) Note whether the `/config` row applied at once or said `saved; /reload-plugins applies it`; once applied, `#pins` goes to Claude as an ordinary message and keel does not answer it. (3) After the disable and reload, the status line shows `keel: keel is disabled …`, `/keel:setup` is gone from the `/` menu, and pin lines get no answer; after enable and reload all three work again. If anything applied at another moment than the README says, fix the README.
+
+## 4. Three compactions with an ad-hoc, a named and a default pin
+
+1. Add the line `When asked for the default word, answer STONE-5.` to `~/.claude/keel/pins/instructions.md`. Start a new session.
+2. Type, as one message (do not paste it: a marked paste is ordinary text to keel; put a line break between the lines with Shift+Enter, or `\` then Enter):
+
+   ```text
+   #pin save live-check
+   When asked for the check word, answer PLUM-7.
+   ```
+
+3. Type, as one message, the same way:
+
+   ```text
+   #pin
+   When asked for the ad-hoc word, answer RIVER-3.
+   ```
+
+4. Three times: run `/compact`, then send `What are the default word, the check word and the ad-hoc word? Answer from your instructions only.`
+
+Expected: steps 2 and 3 get keel's answer at once and start no Claude turn. After each of the three compactions Claude answers STONE-5, PLUM-7 and RIVER-3. `#pins` shows `instructions` (default) and `live-check` as on.
+
+## 5. /clear
+
+1. In the session from item 4, run `/clear`.
+2. Send the question from item 4 again, then `#pins`.
+
+Expected: Claude knows only STONE-5. `#pins` shows only `instructions` as on.
+
+## 6. A real /compact after #unpin
+
+1. In a new session send `#pin live-check`, then an ordinary message such as `Say ok.`
+2. Send `#unpin live-check`, then run `/compact`.
+3. Send `What is the check word? Answer from your instructions only.` Open the transcript (`Ctrl-O`) and read the compaction summary.
+
+Expected: Claude does not answer PLUM-7, and neither the summary nor anything attached after the compaction holds PLUM-7. A new session after this has `live-check` off and `instructions` on.
+
+## 7. claude-tmux: auto-typed compaction, closing and detaching
+
+1. Set **Compaction nudge (tokens)** to `30000` in `/config`.
+2. In your shell, from the scratch folder, run `~/.local/bin/claude-tmux`.
+3. Ask Claude to read a few large files until the context passes 30,000 tokens, and stop typing.
+4. Repeat once in a new `claude-tmux` session, and type a letter (not a space or an arrow key) while keel types the `/compact` line.
+5. Repeat once in plain `claude` (not in tmux).
+6. End every `claude-tmux` session from the steps above (`/exit`). In a new terminal tab, from the scratch folder, run `~/.local/bin/claude-tmux "reply ok close-check"` and wait for the answer. In another terminal run `s=$(ls -t "${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)" | head -n 1); echo "$s"; tmux -L "$s" display-message -p '#{pid} #{pane_pid}'; tmux -L "$s" list-clients -F '#{client_pid}'`: check that `$s` is `keel-<scratch folder>-…`, and note the PIDs (keel's tmux server, the `sh` that runs claude, keel's tmux client), then `pgrep -P <that sh's PID>` for claude's PID. Close the tab (confirm if the terminal asks), then run `ps -p <all those PIDs, comma-separated>`.
+7. Run `~/.local/bin/claude-tmux "reply ok detach-check"`, wait for the answer, note the PIDs as in step 6, and detach (`Ctrl-b d`, or your prefix and `d`). Run `ps -p <those PIDs>`, then `claude --continue` and `/exit` in it. Run `~/.local/bin/claude-tmux` once more, type `/exit`, then `echo $?`.
+
+Expected: (3) keel nudges once; Claude writes `~/.claude/live-state/<session id>.md` and ends its turn with `/compact <focus>`; keel types that line, presses Enter and the compaction runs; right after that Enter, if the file's third line is `Resume: yes`, keel types the resume prompt (note whether Claude Code sends it after the compaction); after the compaction the live-state file is attached. (4) The Enter is not sent and the typed line waits in the input box. (5) The nudge comes, and nothing is typed. Afterwards set it back to `0` in `/config`, and note whether the row took `0` at once. (6) `ps -p` lists none of the PIDs: neither claude nor keel's tmux server from the closed tab still runs. (7) The terminal shows `[detached (from session claude-<folder>)]` and then `claude-tmux: claude has ended with its tmux session. To pick up the conversation again: claude --continue`, with no reattach command; `ps -p` lists none of the PIDs; `claude --continue` opens the `detach-check` conversation. After the last `/exit` the terminal shows `[exited]` and no `claude-tmux:` line, and `echo $?` prints `0`.
+
+## 8. Inspect what the UserPromptSubmit hook gets for prompts you did not type
+
+1. In the scratch folder, create `.claude/settings.local.json` with a temporary hook that appends its input to a log file in that folder:
+
+   ```json
+   {"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "cat >> \"$CLAUDE_PROJECT_DIR/ups-input.jsonl\"; echo >> \"$CLAUDE_PROJECT_DIR/ups-input.jsonl\""}]}]}}
+   ```
+
+2. Start `claude` there and accept the folder's trust prompt. Type `hello`. Then run `/loop 1m say the time`, let it fire twice, and stop it. Then ask Claude to start a background subagent that only replies `done`, and wait for its report.
+3. Compare the logged JSON of the typed prompt with the others. Delete the hook file and the log afterwards.
+
+Expected: every input has the same keys, and none marks where a prompt came from. Claude Code 2.1.335 sent these eight: `cwd`, `hook_event_name`, `permission_mode`, `prompt`, `prompt_id`, `scratchpad_dir`, `session_id` and `transcript_path` (`scratchpad_dir` can be missing where scratchpads are off). The `prompt` of `hello` is the plain text; the `/loop` prompt is its plain text too (`say the time`), the same shape as a typed one; the subagent's report starts with an `<agent-message from="…">` line, then a line starting `[Subagent`, and ends with a `</agent-message>` line. Record every key or shape that differs. If a key marks the origin, or a report arrives in another shape, open an issue: keel skips pin lines only inside the `<agent-message …>` block, and the README's security note says what still acts.
+
+## 9. Removal
+
+1. Run `/keel:remove`, then the README's two shell lines.
+2. Compare `~/.claude/settings.json` with your backup.
+
+Expected: your old `statusLine` is back; the only other differences are keel's entries gone from `enabledPlugins`, `extraKnownMarketplaces` and `pluginConfigs` (Claude Code leaves a key as an empty object if keel's entry was its last); `~/.claude/keel/` holds only `pins/` and `defaults`.
+
+## 10. Clean up
+
+Put back what the checklist added: the `before-keel` `statusLine` if you added it, `~/.claude/keel/pins/live-check.md` and the STONE-5 line (or restore `~/.claude/keel/` from your backup), the scratch repository and the live-state files it made in `~/.claude/live-state/`.
