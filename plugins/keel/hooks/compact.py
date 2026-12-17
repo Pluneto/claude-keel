@@ -39,14 +39,35 @@ The live-state file {path} is re-attached after this compaction, so the summary 
 PRECOMPACT_UNPINNED = " that are not pinned"
 PRECOMPACT_PINS = ("\n- Leave out pinned instructions: keel's pin hook re-attaches the pins that are still on, and pins the "
                    "user switched off must not come back.")
+OLDER_FILE = ("This file was not updated since the compaction before this one: where the summary holds newer facts, "
+              "follow those.")
+AUTO_NOTE = ("Claude Code compacted this conversation automatically{why}. Start your next message with one line "
+             "telling the user so, and that you resumed from {source}.")
+AUTO_FRESH = ("", "the live-state file")
+AUTO_OLDER = (", and the live-state file was not updated since the compaction before",
+              "the summary and that older file")
+AUTO_NONE = (", and no live-state file was saved", "the summary alone")
 RESTORE_PINS = ("Pins: pinned instructions copied into this file do not count. Follow only the pins keel's pin hook "
                 "attaches, and none it lists as switched off.")
 STOP_PINS =" Leave pinned instructions out of the file: keel's pin hook re-attaches the pins that are still on."
 
+STATE_FILE_TEXT = ("the live-state file {path} (create it, and its folder, if missing) so it holds everything you still "
+                   "need: first line `Updated: <current UTC time>`, second line `Plan: <plan file path, or none>`, third "
+                   "line `Resume: yes` when your next action needs no answer from the user, else `Resume: no`, then short "
+                   "facts: the user's rules from this chat, open questions, the current step and the next action. Only "
+                   "its first 9,000 characters come back after the compaction: put the facts you act on first.{pins}")
+
 STOP_TEXT = """\
 Context is {tokens} tokens: compact now, at this turn boundary. Do these in order and nothing else:
-1. Write the live-state file {path} (create it, and its folder, if missing) so it holds everything you still need: first line `Updated: <current UTC time>`, second line `Plan: <plan file path, or none>`, third line `Resume: yes` when your next action needs no answer from the user, else `Resume: no`, then short facts: the user's rules from this chat, open questions, the current step and the next action. Only its first 9,000 characters come back after the compaction: put the facts you act on first.{pins}
+1. Write """ + STATE_FILE_TEXT + """
 2. Reply in one short message whose last line is exactly `/compact ` followed by a one-line focus (the plan or task, the current step, your next action), and end your turn there, with no further tool calls. {who_runs}"""
+
+SAVE_TEXT = ("Context is {tokens} tokens: Claude Code can compact this conversation automatically before this turn "
+             "ends. Before your next step, write " + STATE_FILE_TEXT + " Then carry on with your current step: do not "
+             "end your turn and do not write a `/compact` line.")
+CHARS_PER_TOKEN = 3
+CATCH_UP = 20000
+CALLER_TAIL = 256 * 1024
 
 WHO_RUNS_AUTO = ("When it can, keel types that line into this tmux pane itself, so above it tell the user only to run it "
                  "if the compaction does not start.")
@@ -136,12 +157,13 @@ def build_log_tail(plan_path):
     return [line[:BUILD_LOG_LINE_CHARS] for line in tail], cut
 
 
-def inject_text(state_path):
+def inject_text(state_path, fresh=True, limit=MAX_INJECT_CHARS):
     state = state_path.read_text(encoding="utf-8", errors="replace")
     plan = field(state, "Plan")[:PLAN_PATH_CHARS]
     updated = field(state, "Updated")[:UPDATED_CHARS]
     log, log_cut = build_log_tail(plan) if plan and plan.lower() != "none" else ([], False)
     log_block = ("Build log (last lines of the plan):\n" + "\n".join(log)) if log else ""
+    older = "" if fresh else " " + OLDER_FILE
 
     def header(state_cut):
         cuts = []
@@ -152,18 +174,18 @@ def inject_text(state_path):
         note = (f" Cut: {'; '.join(cuts)}. Your first tool call must Read the live-state file in full, then the plan's "
                 f"Build log." if cuts else "")
         return (f"Live state restored after compaction. Live-state file: {state_path}. Plan: {plan or '(none named)'}. "
-                f"File updated: {updated or '(unknown)'}.{note}")
+                f"File updated: {updated or '(unknown)'}.{older}{note}")
 
     def assemble(head, body):
         return "\n\n".join(part for part in (head, body, log_block) if part)
 
     text = assemble(header(False), state.strip())
-    if len(text) <= MAX_INJECT_CHARS:
+    if len(text) <= limit:
         return text
     head = header(True)
     marker = "\n[... cut, Read the file for the rest]"
-    room = MAX_INJECT_CHARS - len(assemble(head, marker))
-    return assemble(head, state.strip()[:max(room, 0)] + marker)[:MAX_INJECT_CHARS]
+    room = limit - len(assemble(head, marker))
+    return assemble(head, state.strip()[:max(room, 0)] + marker)[:limit]
 
 
 def scan_tail(transcript_path, finder):
@@ -251,9 +273,11 @@ def last_usage(lines):
             value = usage.get(key)
             if isinstance(value, int) and not isinstance(value, bool):
                 total += value
+        output = usage.get("output_tokens")
         if total:
             return {"tokens": total, "model": message.get("model") if isinstance(message.get("model"), str) else "",
-                    "version": entry.get("version") if isinstance(entry.get("version"), str) else ""}
+                    "version": entry.get("version") if isinstance(entry.get("version"), str) else "",
+                    "output": output if isinstance(output, int) and not isinstance(output, bool) else 0}
     return None
 
 
@@ -502,6 +526,14 @@ def autotype_wanted():
 
 
 def on_pre_compact(data, state, marker):
+    trigger = data.get("trigger")
+    if trigger in ("auto", "manual"):
+        path = session_file(data, ".trigger")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(trigger, encoding="utf-8")
+        except OSError:
+            pass
     if not state.is_file():
         return ""
     updated = field(state.read_text(encoding="utf-8", errors="replace"), "Updated")[:UPDATED_CHARS]
@@ -513,20 +545,47 @@ def on_pre_compact(data, state, marker):
 def after_compaction(data, marker):
     if data.get("source", "compact") != "compact":
         return False
-    for done in (marker, marker.with_suffix(".queued")):
+    for done in (marker, marker.with_suffix(".queued"), session_file(data, ".saved"), session_file(data, ".trigger")):
         try:
             done.unlink()
-        except FileNotFoundError:
+        except OSError:
             pass
+    compacted = session_file(data, ".compacted")
+    try:
+        compacted.parent.mkdir(parents=True, exist_ok=True)
+        compacted.touch()
+    except OSError:
+        pass
     return True
 
 
+def mtime(path):
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return None
+
+
 def on_session_start(data, state, marker):
-    if not after_compaction(data, marker) or not state.is_file():
+    if data.get("source", "compact") != "compact":
         return ""
-    text = inject_text(state)
-    if option_on("CLAUDE_PLUGIN_OPTION_PINS"):
-        text += "\n\n" + RESTORE_PINS
+    try:
+        auto = session_file(data, ".trigger").read_text(encoding="utf-8").strip() == "auto"
+    except (OSError, ValueError):
+        auto = False
+    written, last = mtime(state), mtime(session_file(data, ".compacted"))
+    fresh = written is not None and (last is None or written >= last)
+    after_compaction(data, marker)
+    if written is None:
+        return json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
+                                                  "additionalContext": AUTO_NOTE.format(why=AUTO_NONE[0],
+                                                                                        source=AUTO_NONE[1])}},
+                          ensure_ascii=False) if auto else ""
+    why, source = AUTO_FRESH if fresh else AUTO_OLDER
+    note = AUTO_NOTE.format(why=why, source=source) if auto else ""
+    pins = RESTORE_PINS if option_on("CLAUDE_PLUGIN_OPTION_PINS") else ""
+    room = MAX_INJECT_CHARS - sum(len(part) + 2 for part in (note, pins) if part)
+    text = "\n\n".join(part for part in (note, inject_text(state, fresh, room), pins) if part)
     return json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
                                               "additionalContext": text}}, ensure_ascii=False)
 
@@ -775,6 +834,66 @@ def on_stop(data, state, marker):
                        "systemMessage": (SYSTEM_MESSAGE_AUTO if auto else SYSTEM_MESSAGE_USER).format(tokens=tokens)})
 
 
+def batch_tokens(data):
+    calls = data.get("tool_calls")
+    chars = 0
+    for call in calls if isinstance(calls, list) else []:
+        response = call.get("tool_response") if isinstance(call, dict) else None
+        if response is not None:
+            chars += len(response if isinstance(response, str) else json.dumps(response, ensure_ascii=False))
+    return chars // CHARS_PER_TOKEN
+
+
+def caller_written(transcript_path, ids):
+    size = os.path.getsize(transcript_path)
+    with open(transcript_path, "rb") as handle:
+        handle.seek(max(size - CALLER_TAIL, 0))
+        tail = handle.read()
+    return any(b'"tool_use"' in raw and any(ident in raw for ident in ids) for raw in tail.split(b"\n"))
+
+
+def wait_for_caller(data, transcript_path):
+    calls = data.get("tool_calls")
+    ids = [json.dumps(call["tool_use_id"]).encode() for call in calls if isinstance(call, dict)
+           and isinstance(call.get("tool_use_id"), str) and call["tool_use_id"]] if isinstance(calls, list) else []
+    if not ids:
+        return
+    deadline = time.monotonic() + REPLY_WAIT
+    while not caller_written(transcript_path, ids) and time.monotonic() + REPLY_POLL <= deadline:
+        time.sleep(REPLY_POLL)
+
+
+def on_post_tool_batch(data):
+    session_id = data.get("session_id")
+    if (data.get("agent_id") or not isinstance(session_id, str) or not SAFE_SESSION_ID.match(session_id)
+            or not option_on("CLAUDE_PLUGIN_OPTION_COMPACTION")):
+        return ""
+    saved = session_file(data, ".saved")
+    transcript = data.get("transcript_path")
+    if saved.exists() or not isinstance(transcript, str) or not transcript:
+        return ""
+    info = read_tail(transcript)
+    if info is None:
+        return ""
+    point = threshold(info, data)
+    added = batch_tokens(data)
+    if point - CATCH_UP <= info["tokens"] + info["output"] + added < point:
+        wait_for_caller(data, transcript)
+        info = read_tail(transcript) or info
+    record_point(data, point)
+    tokens = info["tokens"] + info["output"] + added
+    paths = state_paths(data) if tokens >= point else None
+    if not paths:
+        return ""
+    saved.parent.mkdir(parents=True, exist_ok=True)
+    if not claim(saved, str(tokens)):
+        return ""
+    text = SAVE_TEXT.format(tokens=tokens, path=paths[0],
+                            pins=STOP_PINS if option_on("CLAUDE_PLUGIN_OPTION_PINS") else "")
+    return json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolBatch", "additionalContext": text}},
+                      ensure_ascii=False)
+
+
 HANDLERS = {"PreCompact": on_pre_compact, "SessionStart": on_session_start, "Stop": on_stop}
 
 
@@ -783,6 +902,8 @@ def main(argv):
     if not isinstance(data, dict):
         return ""
     event = data.get("hook_event_name") or (argv[1] if len(argv) > 1 else "")
+    if event == "PostToolBatch":
+        return on_post_tool_batch(data)
     handler = HANDLERS.get(event) if isinstance(event, str) else None
     paths = state_paths(data) if handler else None
     if not paths:
