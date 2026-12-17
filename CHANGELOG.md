@@ -2,6 +2,18 @@
 
 All notable changes to keel are listed here. Versions follow [semver](https://semver.org/).
 
+## Unreleased
+
+### Added
+
+- A save in the middle of a long turn. Claude Code's auto-compact cuts in about 33K tokens before the window, also in the middle of a turn, and long turns (a build that runs for hours, an orchestrator waiting on its subagents) often never end before it, so keel's turn-end nudge never came. A new `PostToolBatch` hook now checks after each round of tool calls: once the context, plus that round's tool output, passes the nudge point, it asks Claude once, without ending the turn, to write the live-state file and carry on. The restore after the compaction then brings Claude back. The turn-end nudge still comes when the turn ends first. Subagents are never asked. After the ask, the hook only checks for one marker file, `<config>/live-state/<session id>.saved`.
+- After an auto-compaction, keel asks Claude to start its next message with one line saying so, and whether it resumed from the live-state file, from one not updated since the compaction before, or from the summary alone. `PreCompact` records the trigger in `<session id>.trigger`, and keel keeps the time of the last compaction in `<session id>.compacted`.
+
+### Changed
+
+- A live-state file not updated since the compaction before is restored with a line saying the summary's newer facts win.
+- The restore, with its pin note and the new line, now stays within 9,500 characters as a whole; before, the pin note could add about 150 characters past that.
+
 ## 1.0.0 - 2026-12-08
 
 The first public release. keel's code is the same as in 0.7.1: no behaviour changes.
