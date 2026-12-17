@@ -2,17 +2,26 @@
 
 All notable changes to keel are listed here. Versions follow [semver](https://semver.org/).
 
-## Unreleased
+## 1.1.0 - 2026-12-17
+
+### After updating from 1.0.0
+
+1. Update the marketplace and the plugin (`claude plugin marketplace update keel`, then `claude plugin update keel@keel`), then run `/reload-plugins` in an open session. No new setup is needed: the new hook comes with the plugin.
 
 ### Added
 
-- A save in the middle of a long turn. Claude Code's auto-compact cuts in about 33K tokens before the window, also in the middle of a turn, and long turns (a build that runs for hours, an orchestrator waiting on its subagents) often never end before it, so keel's turn-end nudge never came. A new `PostToolBatch` hook now checks after each round of tool calls: once the context, plus that round's tool output, passes the nudge point, it asks Claude once, without ending the turn, to write the live-state file and carry on. The restore after the compaction then brings Claude back. The turn-end nudge still comes when the turn ends first. Subagents are never asked. After the ask, the hook only checks for one marker file, `<config>/live-state/<session id>.saved`.
+- A save in the middle of a long turn. Claude Code's auto-compact cuts in about 33K tokens before the window, also in the middle of a turn, and long turns (a build that runs for hours, an orchestrator waiting on its subagents) often never end before it, so keel's turn-end nudge never came. A new `PostToolBatch` hook now checks after each round of tool calls: once the context, plus that round's tool output (one token per three characters), passes the nudge point, it asks Claude once, without ending the turn, to write the live-state file and carry on. The restore after the compaction then brings Claude back. The turn-end nudge still comes when the turn ends first. Subagents are never asked. Within 20,000 tokens of the point, the hook first waits, checking every 20 ms for at most a second, until the transcript holds the reply that called the round's tools: Claude Code writes it a moment after the tools run, and without the wait the count was a step behind (in a live run it read 59,070 tokens where the context had reached 64,802). After the ask, the hook only checks for one marker file, `<config>/live-state/<session id>.saved`.
 - After an auto-compaction, keel asks Claude to start its next message with one line saying so, and whether it resumed from the live-state file, from one not updated since the compaction before, or from the summary alone. `PreCompact` records the trigger in `<session id>.trigger`, and keel keeps the time of the last compaction in `<session id>.compacted`.
 
 ### Changed
 
 - A live-state file not updated since the compaction before is restored with a line saying the summary's newer facts win.
 - The restore, with its pin note and the new line, now stays within 9,500 characters as a whole; before, the pin note could add about 150 characters past that.
+
+### Tests and CI
+
+- `tests/test_compact_midturn.py` covers the mid-turn save (once per compaction, never in a subagent, off with the `compaction` option, the round's output in the count, the wait for the calling reply, no git call after the ask, the turn-end nudge still coming) and the auto-compaction line (auto only, fresh, older and no file, within the size cap).
+- `docs/live-checklist.md` has a new item 9 for the save through real auto-compactions; removal and clean-up are now items 10 and 11. The author ran it on this branch with Claude Code 2.1.351 and Haiku 5.5, keel loaded with `--plugin-dir`, on a 100K window. Step 2: one turn read 40 files through seven auto-compactions; each time Claude saved before the compaction, said in one line that it had resumed from the live-state file, and read the next file. Step 3: both background reports landed in one step (37.9K to 62.2K tokens), so the first auto-compaction came before Claude could save, and its line said it resumed from the summary alone; the two later cycles resumed from the file, and the turn finished with no prompt from the user. A first run of step 2, before the wait for the calling reply, asked a step late, and the auto-compaction came before Claude could save; that run is why the wait is there.
 
 ## 1.0.0 - 2026-12-08
 

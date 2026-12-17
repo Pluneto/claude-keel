@@ -1,6 +1,8 @@
 import json
 import os
 import shutil
+import threading
+import time
 import unittest
 
 from compact_support import SID, HookCase, usage_line, write_state, write_transcript
@@ -61,7 +63,7 @@ class MidTurnSaveTests(HookCase):
 
     def test_the_batch_output_counts_toward_the_point(self):
         self.assertSilent(self.batch(tokens=290000, responses=("x" * 20000,)))
-        self.ask(self.batch(tokens=290000, responses=("x" * 30000, [{"type": "text", "text": "y" * 20000}])))
+        self.ask(self.batch(tokens=290000, responses=("x" * 15000, [{"type": "text", "text": "y" * 15000}])))
 
     def test_the_turn_end_nudge_still_comes_after_a_mid_turn_ask(self):
         self.ask(self.batch(tokens=310000))
@@ -82,6 +84,29 @@ class MidTurnSaveTests(HookCase):
         stub.chmod(0o755)
         self.assertSilent(self.batch(tokens=330000))
         self.assertFalse(log.exists(), log.read_text() if log.exists() else "")
+
+    def calling_entry(self, tokens):
+        entry = json.loads(usage_line(tokens))
+        entry["message"]["content"] = [{"type": "tool_use", "id": "toolu_0", "name": "Read", "input": {}}]
+        return json.dumps(entry)
+
+    def test_waits_for_the_reply_that_called_the_batch_near_the_point(self):
+        payload = self.batch_payload(tokens=285000)
+        late = threading.Timer(0.3, lambda: self.transcript.open("a").write(self.calling_entry(301000) + "\n"))
+        late.start()
+        self.addCleanup(late.cancel)
+        self.assertIn("301000", self.ask(self.run_hook(payload, "PostToolBatch")))
+
+    def test_does_not_wait_far_below_the_point(self):
+        payload = self.batch_payload(tokens=100000)
+        start = time.monotonic()
+        self.assertSilent(self.run_hook(payload, "PostToolBatch"))
+        self.assertLess(time.monotonic() - start, 0.8)
+
+    def test_goes_on_after_a_second_when_the_reply_never_arrives(self):
+        start = time.monotonic()
+        self.assertSilent(self.batch(tokens=280000, responses=("x" * 20000,)))
+        self.assertLess(time.monotonic() - start, 3)
 
     def test_without_a_transcript_says_nothing(self):
         payload = self.payload("PostToolBatch", tool_calls=[])

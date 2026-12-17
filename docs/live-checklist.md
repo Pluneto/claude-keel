@@ -5,7 +5,7 @@ The checks CI cannot run, because they need a logged-in Claude Code. The maintai
 Before you start:
 
 - Use a logged-in Claude Code where keel is neither installed nor set up: run the README's removal first, or `export CLAUDE_CONFIG_DIR=<a fresh folder>` in every shell you use for this checklist (so `claude`, `claude plugin` and `claude-tmux` all see it), log in there, and read `~/.claude` below as that folder.
-- If you have no `statusLine`, add `"statusLine": {"type": "command", "command": "echo before-keel", "padding": 1}` to `~/.claude/settings.json` (item 10 takes it out again).
+- If you have no `statusLine`, add `"statusLine": {"type": "command", "command": "echo before-keel", "padding": 1}` to `~/.claude/settings.json` (item 11 takes it out again).
 - Then back up `~/.claude/settings.json`, your rc files and `~/.claude/keel/` if it exists.
 - Have tmux 3.0 or later installed.
 - Make a scratch git repository (`git init`) and start every session from it, in a terminal at least 110 columns wide.
@@ -95,13 +95,21 @@ Expected: (3) keel nudges once; Claude writes `~/.claude/live-state/<session id>
 
 Expected: every input has the same keys, and none marks where a prompt came from. Claude Code 2.1.335 sent these eight: `cwd`, `hook_event_name`, `permission_mode`, `prompt`, `prompt_id`, `scratchpad_dir`, `session_id` and `transcript_path` (`scratchpad_dir` can be missing where scratchpads are off). The `prompt` of `hello` is the plain text; the `/loop` prompt is its plain text too (`say the time`), the same shape as a typed one; the subagent's report starts with an `<agent-message from="…">` line, then a line starting `[Subagent`, and ends with a `</agent-message>` line. Record every key or shape that differs. If a key marks the origin, or a report arrives in another shape, open an issue: keel skips pin lines only inside the `<agent-message …>` block, and the README's security note says what still acts.
 
-## 9. Removal
+## 9. A save in the middle of a long turn, through auto-compactions
+
+1. In the scratch folder, create `.claude/settings.local.json` holding `{"autoCompactWindow": 100000}` (keel's hook reads it; it cannot read `--settings` JSON), and forty text files of about 12 KB each: `python3 -c 'import random; w="amber basil cedar delta ember fjord grove harbor".split(); [open(f"f{n:02d}.txt","w").write("\n".join(" ".join(random.choice(w) for _ in range(14)) for _ in range(120))) for n in range(1,41)]'`.
+2. With **Compaction nudge (tokens)** empty or `0`, start `claude --model haiku` there and send: `Read the files f01.txt to f40.txt in this folder one at a time, in order: one Read call per step, never several at once. After each Read, write one short line with the file number. Keep going in this single turn until all 40 are read, then write the word FINISHED.` Do not type until it ends.
+3. Set **Compaction nudge (tokens)** to `45000` in `/config`, run `/clear`, and send: `Start two background subagents with the Agent tool (run_in_background: true, general-purpose). The first must Read f21.txt and f22.txt in this folder and return, as its final report, the complete text of both files, verbatim. The second does the same with f23.txt and f24.txt. While they run, stay in this turn: Read f01.txt, then run sleep 15 with Bash again and again until both reports have arrived; never end your turn to wait. When a report arrives, write one line saying which one. After both, Read f02.txt to f12.txt one at a time, one Read per step, then write the word FINISHED.` Do not type until it ends. Set the option back to empty or `0`.
+
+Expected: (2) one turn, several auto-compactions (Claude Code's own `Conversation compacted` lines), and no `/compact` line from Claude. Before each one, Claude writes `~/.claude/live-state/<session id>.md` without stopping; right after each one, its next message starts with one line saying the context was compacted and that it resumed from the live-state file, and it reads the next file in order. It ends with `FINISHED`. (3) The reports push the context past 45K; Claude saves before the following auto-compaction and goes on with no prompt from you. When both reports land in the same step, the first auto-compaction can come before Claude gets a step to save: then its line says that no live-state file was saved and that it resumed from the summary, which is correct. Any later cycle says it resumed from the live-state file. On 2026-12-17, with Claude Code 2.1.351 and Haiku 5.5, (2) passed through seven auto-compactions, and (3) passed with the first cycle as described (both reports in one step, 37.9K to 62.2K) and the two later ones resumed from the file.
+
+## 10. Removal
 
 1. Run `/keel:remove`, then the README's two shell lines.
 2. Compare `~/.claude/settings.json` with your backup.
 
 Expected: your old `statusLine` is back; the only other differences are keel's entries gone from `enabledPlugins`, `extraKnownMarketplaces` and `pluginConfigs` (Claude Code leaves a key as an empty object if keel's entry was its last); `~/.claude/keel/` holds only `pins/` and `defaults`.
 
-## 10. Clean up
+## 11. Clean up
 
-Put back what the checklist added: the `before-keel` `statusLine` if you added it, `~/.claude/keel/pins/live-check.md` and the STONE-5 line (or restore `~/.claude/keel/` from your backup), the scratch repository and the live-state files it made in `~/.claude/live-state/`.
+Put back what the checklist added: the `before-keel` `statusLine` if you added it, `~/.claude/keel/pins/live-check.md` and the STONE-5 line (or restore `~/.claude/keel/` from your backup), the scratch repository (with item 9's files) and the live-state files it made in `~/.claude/live-state/`.

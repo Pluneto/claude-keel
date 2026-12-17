@@ -64,8 +64,10 @@ Context is {tokens} tokens: compact now, at this turn boundary. Do these in orde
 
 SAVE_TEXT = ("Context is {tokens} tokens: Claude Code can compact this conversation automatically before this turn "
              "ends. Before your next step, write " + STATE_FILE_TEXT + " Then carry on with your current step: do not "
-             "end your turn and do not write a `/compact` line. Keep that file current as the work moves on.")
-CHARS_PER_TOKEN = 4
+             "end your turn and do not write a `/compact` line.")
+CHARS_PER_TOKEN = 3
+CATCH_UP = 20000
+CALLER_TAIL = 256 * 1024
 
 WHO_RUNS_AUTO = ("When it can, keel types that line into this tmux pane itself, so above it tell the user only to run it "
                  "if the compaction does not start.")
@@ -834,6 +836,25 @@ def batch_tokens(data):
     return chars // CHARS_PER_TOKEN
 
 
+def caller_written(transcript_path, ids):
+    size = os.path.getsize(transcript_path)
+    with open(transcript_path, "rb") as handle:
+        handle.seek(max(size - CALLER_TAIL, 0))
+        tail = handle.read()
+    return any(b'"tool_use"' in raw and any(ident in raw for ident in ids) for raw in tail.split(b"\n"))
+
+
+def wait_for_caller(data, transcript_path):
+    calls = data.get("tool_calls")
+    ids = [json.dumps(call["tool_use_id"]).encode() for call in calls if isinstance(call, dict)
+           and isinstance(call.get("tool_use_id"), str) and call["tool_use_id"]] if isinstance(calls, list) else []
+    if not ids:
+        return
+    deadline = time.monotonic() + REPLY_WAIT
+    while not caller_written(transcript_path, ids) and time.monotonic() + REPLY_POLL <= deadline:
+        time.sleep(REPLY_POLL)
+
+
 def on_post_tool_batch(data):
     session_id = data.get("session_id")
     if (data.get("agent_id") or not isinstance(session_id, str) or not SAFE_SESSION_ID.match(session_id)
@@ -847,8 +868,12 @@ def on_post_tool_batch(data):
     if info is None:
         return ""
     point = threshold(info, data)
+    added = batch_tokens(data)
+    if point - CATCH_UP <= info["tokens"] + added < point:
+        wait_for_caller(data, transcript)
+        info = read_tail(transcript) or info
     record_point(data, point)
-    tokens = info["tokens"] + batch_tokens(data)
+    tokens = info["tokens"] + added
     paths = state_paths(data) if tokens >= point else None
     if not paths:
         return ""
