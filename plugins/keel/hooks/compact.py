@@ -273,9 +273,11 @@ def last_usage(lines):
             value = usage.get(key)
             if isinstance(value, int) and not isinstance(value, bool):
                 total += value
+        output = usage.get("output_tokens")
         if total:
             return {"tokens": total, "model": message.get("model") if isinstance(message.get("model"), str) else "",
-                    "version": entry.get("version") if isinstance(entry.get("version"), str) else ""}
+                    "version": entry.get("version") if isinstance(entry.get("version"), str) else "",
+                    "output": output if isinstance(output, int) and not isinstance(output, bool) else 0}
     return None
 
 
@@ -527,8 +529,11 @@ def on_pre_compact(data, state, marker):
     trigger = data.get("trigger")
     if trigger in ("auto", "manual"):
         path = session_file(data, ".trigger")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(trigger, encoding="utf-8")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(trigger, encoding="utf-8")
+        except OSError:
+            pass
     if not state.is_file():
         return ""
     updated = field(state.read_text(encoding="utf-8", errors="replace"), "Updated")[:UPDATED_CHARS]
@@ -543,11 +548,14 @@ def after_compaction(data, marker):
     for done in (marker, marker.with_suffix(".queued"), session_file(data, ".saved"), session_file(data, ".trigger")):
         try:
             done.unlink()
-        except FileNotFoundError:
+        except OSError:
             pass
     compacted = session_file(data, ".compacted")
-    compacted.parent.mkdir(parents=True, exist_ok=True)
-    compacted.touch()
+    try:
+        compacted.parent.mkdir(parents=True, exist_ok=True)
+        compacted.touch()
+    except OSError:
+        pass
     return True
 
 
@@ -869,11 +877,11 @@ def on_post_tool_batch(data):
         return ""
     point = threshold(info, data)
     added = batch_tokens(data)
-    if point - CATCH_UP <= info["tokens"] + added < point:
+    if point - CATCH_UP <= info["tokens"] + info["output"] + added < point:
         wait_for_caller(data, transcript)
         info = read_tail(transcript) or info
     record_point(data, point)
-    tokens = info["tokens"] + added
+    tokens = info["tokens"] + info["output"] + added
     paths = state_paths(data) if tokens >= point else None
     if not paths:
         return ""

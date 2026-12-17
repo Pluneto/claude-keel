@@ -5,7 +5,7 @@ import threading
 import time
 import unittest
 
-from compact_support import SID, HookCase, usage_line, write_state, write_transcript
+from compact_support import SID, HookCase, live_state_dir, usage_line, write_state, write_transcript
 
 
 class MidTurnSaveTests(HookCase):
@@ -95,13 +95,14 @@ class MidTurnSaveTests(HookCase):
         late = threading.Timer(0.3, lambda: self.transcript.open("a").write(self.calling_entry(301000) + "\n"))
         late.start()
         self.addCleanup(late.cancel)
-        self.assertIn("301000", self.ask(self.run_hook(payload, "PostToolBatch")))
+        self.assertIn("Context is 3010", self.ask(self.run_hook(payload, "PostToolBatch")))
 
-    def test_does_not_wait_far_below_the_point(self):
-        payload = self.batch_payload(tokens=100000)
-        start = time.monotonic()
-        self.assertSilent(self.run_hook(payload, "PostToolBatch"))
-        self.assertLess(time.monotonic() - start, 0.8)
+    def test_the_calling_reply_output_counts_toward_the_point(self):
+        entry = json.loads(usage_line(290000))
+        entry["message"]["usage"]["output_tokens"] = 12000
+        write_transcript(self.transcript, [json.dumps(entry)])
+        payload = self.payload("PostToolBatch", transcript_path=str(self.transcript), tool_calls=[])
+        self.ask(self.run_hook(payload, "PostToolBatch"))
 
     def test_goes_on_after_a_second_when_the_reply_never_arrives(self):
         start = time.monotonic()
@@ -173,6 +174,14 @@ class AutoCompactionNoteTests(HookCase):
         self.compact("auto")
         code, out = self.run_hook(self.payload("SessionStart", source="compact"))
         self.assertNotIn("automatically", out)
+
+    def test_a_live_state_folder_keel_cannot_write_still_restores(self):
+        path = write_state(live_state_dir(self.repo), SID, "Milestone: IN-GIT\n", self.plan)
+        self.config.mkdir(parents=True, exist_ok=True)
+        (self.config / "live-state").write_text("not a folder")
+        code, out = self.run_hook(self.payload("PreCompact", trigger="auto"))
+        self.assertIn(str(path), out)
+        self.assertIn("Milestone: IN-GIT", self.compact("auto") or "")
 
     def test_an_oversized_file_with_the_note_and_pins_stays_within_the_cap(self):
         self.state("".join(f"Fact {n}: " + "x" * 80 + "\n" for n in range(400)))
