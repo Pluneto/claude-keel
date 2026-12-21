@@ -825,13 +825,18 @@ def on_stop(data, state, marker):
         return ""
     tokens = info["tokens"]
     marker.parent.mkdir(parents=True, exist_ok=True)
-    marker.write_text(str(tokens))
+    marker.write_text(json.dumps({"tokens": tokens, "prompt_id": data.get("prompt_id")}), encoding="utf-8")
     auto = autotype_wanted()
     return json.dumps({"decision": "block",
                        "reason": STOP_TEXT.format(tokens=tokens, path=state,
                                                   pins=STOP_PINS if option_on("CLAUDE_PLUGIN_OPTION_PINS") else "",
                                                   who_runs=WHO_RUNS_AUTO if auto else WHO_RUNS_USER),
                        "systemMessage": (SYSTEM_MESSAGE_AUTO if auto else SYSTEM_MESSAGE_USER).format(tokens=tokens)})
+
+
+def handing_over(data, marker):
+    prompt, nudge = data.get("prompt_id"), read_json(marker)
+    return isinstance(prompt, str) and isinstance(nudge, dict) and nudge.get("prompt_id") == prompt
 
 
 def batch_tokens(data):
@@ -883,7 +888,7 @@ def on_post_tool_batch(data):
     record_point(data, point)
     tokens = info["tokens"] + info["output"] + added
     paths = state_paths(data) if tokens >= point else None
-    if not paths:
+    if not paths or handing_over(data, paths[1]):
         return ""
     saved.parent.mkdir(parents=True, exist_ok=True)
     if not claim(saved, str(tokens)):
