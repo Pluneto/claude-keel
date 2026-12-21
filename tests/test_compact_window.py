@@ -147,7 +147,8 @@ class FamilyPointTests(WindowCase):
         self.assertNotIn("opus=80000", message)
 
     def test_each_kind_of_bad_entry_applies_nothing(self):
-        for bad in ("opus", "opus=", "opus=0", "opus=-5", "opus=1.5", "opus=300k", "Opus=5000", "opus=5000=1", "0,"):
+        for bad in ("opus", "opus=", "opus=0", "opus=-5", "opus=1.5", "opus=300k", "Opus=5000", "opus=5000=1", "0,",
+                    "opus=1234567890", "opus=" + "9" * 5000):
             with self.subTest(bad=bad):
                 self.assertThreshold(300000, env={self.BY_MODEL: bad})
                 self.assertIn(f"nudge_tokens_by_model: {bad}.", self.message(bad))

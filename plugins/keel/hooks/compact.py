@@ -549,8 +549,8 @@ def family_points():
     entries = (os.environ.get("CLAUDE_PLUGIN_OPTION_NUDGE_TOKENS_BY_MODEL") or "").split()
     points, bad = {}, []
     for entry in entries if entries != ["0"] else []:
-        match = re.fullmatch(r"([a-z]+)=(0*[1-9][0-9]*)", entry)
-        if match:
+        match = re.fullmatch(r"([a-z]+)=([0-9]{1,9})", entry)
+        if match and int(match.group(2)):
             points[match.group(1)] = int(match.group(2))
         else:
             bad.append(entry)

@@ -7,7 +7,7 @@ All notable changes to keel are listed here. Versions follow [semver](https://se
 ### After updating from 1.1.0
 
 1. Update the marketplace and the plugin (`claude plugin marketplace update keel`, then `claude plugin update keel@keel`), then run `/reload-plugins` in an open session, or start a new one: the new hook entries (`UserPromptSubmit` for the compaction helper, `PostModelSwitch` and `Stop` for the pins) and `/keel:compact` load only then. No new setup is needed: they come with the plugin, and the status line and the launcher did not change.
-2. If you make a `defaults.<family>` file, you can run `/keel:setup` once to refresh `<config>/keel/remove.sh`, the remover for after an uninstall. The copy from 1.1.0 keeps those files too, but its report names only `defaults`.
+2. If you make a `defaults.<family>` file, you can run `/keel:setup` once to refresh `<config>/keel/remove.sh`, the remover for after an uninstall. The copy from 1.1.0 keeps those files too, but its report names only `defaults`. A session from 1.1.0 that you resume gets its family's default pins with your message after its first turn, because keel learns that session's model only then.
 3. The documentation is now in `docs/`; the README links to each page.
 
 ### Added
