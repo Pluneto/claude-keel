@@ -5,7 +5,7 @@ The checks CI cannot run, because they need a logged-in Claude Code. The maintai
 Before you start:
 
 - Use a logged-in Claude Code where keel is neither installed nor set up: run the removal in [Remove keel](remove.md) first, or `export CLAUDE_CONFIG_DIR=<a fresh folder>` in every shell you use for this checklist (so `claude`, `claude plugin` and `claude-tmux` all see it), log in there, and read `~/.claude` below as that folder.
-- If you have no `statusLine`, add `"statusLine": {"type": "command", "command": "echo before-keel", "padding": 1}` to `~/.claude/settings.json` (item 13 takes it out again).
+- If you have no `statusLine`, add `"statusLine": {"type": "command", "command": "echo before-keel", "padding": 1}` to `~/.claude/settings.json` (item 14 takes it out again).
 - Then back up `~/.claude/settings.json`, your rc files and `~/.claude/keel/` if it exists.
 - Have tmux 3.0 or later installed.
 - Make a scratch git repository (`git init`) and start every session from it, in a terminal at least 110 columns wide.
@@ -22,7 +22,7 @@ Expected: Claude shows the `keel check` output unchanged, then asks all choices 
 1. Send any message.
 2. Make the terminal about 80 columns wide and send another message; then about 50 columns, and send one more.
 3. Only on a Pro or Max plan, and if keel's `statusLine` in `settings.json` has `"refreshInterval": 60` (a carried value of yours may be longer): make the terminal wide again, send a message, note the `5h` countdown (it must show more than five minutes), and wait two minutes without typing.
-4. Only on Claude Code 2.1.336 or later, with **Compaction nudge (tokens)** empty or `0`: end the session, and from the scratch folder start `claude --settings '{"autoCompactWindow": 100000}'` (keel's hook cannot read `--settings` JSON, so without the status line's window it would nudge at 150K or later). Run `/autocompact` with no value and close it with Esc. Ask Claude to read a few large files until the context passes 60,000 tokens, one or two files per message, and stop typing. Then run `cat ~/.claude/live-state/*.window ~/.claude/live-state/*.nudge-at` (the newest session's files) and end the session.
+4. Only on Claude Code 2.1.336 or later, with **Compaction nudge (tokens)** and **Compaction nudge per model family** empty or `0`: end the session, and from the scratch folder start `claude --settings '{"autoCompactWindow": 100000}'` (keel's hook cannot read `--settings` JSON, so without the status line's window it would nudge at 150K or later). Run `/autocompact` with no value and close it with Esc. Ask Claude to read a few large files until the context passes 60,000 tokens, one or two files per message, and stop typing. Then run `cat ~/.claude/live-state/*.window ~/.claude/live-state/*.nudge-at` (the newest session's files) and end the session.
 
 Expected: after the first message, two lines, as in the README's picture. Line 1: the model as its family and version (such as `Opus 5.5`), the effort, the folder as `~/name` or `~/…/two/parts`, and `⎇` with the branch. Line 2: `ctx` with a bar, the percent and the tokens as `used/size`; then `5h` and `week`, each with a bar and `% left`; the `5h` reset as a countdown (such as `↻ 2h14m`) and the `week` reset as your local weekday and time (such as `↻ Thu 09:00`), both matching your clock. On an API key, both limits show `░░░░░░░░░░ –`. Colour only where a warning applies (context from 70%, a limit under 25% left). At about 80 columns the bars are gone; at about 50 the token counts and `left` are gone too and `week` reads `wk`; line 1 shows only the folder's name when the path does not fit. If one of your limit windows has reset since you last used Claude, that meter shows `–` until Claude Code sends the new window, never the old percent. (3) The `5h` countdown goes down while you wait, without a message: keel's `statusLine` has `"refreshInterval": 60`. (4) `/autocompact` reports a 100k window. From 10% on, line 2 reads `…/100k`; after the first message the `│` can sit in the bar's last cell (keel's own estimate: the status line records the window just after keel's hook has run), and from the next message on it is in its seventh cell (60% to 70%) and, at about 80 columns, the line says `nudge 60k`. The `.window` file holds `100000` and the model's id, the `.nudge-at` file `60000`. The nudge comes at the end of the turn in which the line passes `60k`, with that turn's token count, and never at 150K or later. The tick is accurate to its cell: the fill starts covering it from about 61%. To see the tick below the fill, run the `/compact` line and send one more message.
 
@@ -117,20 +117,28 @@ Expected: (1) the menu shows `/keel:compact` with its `[focus]` hint next to `/k
 2. Send `#pin default model live-check`, then `#pins`. Switch back to the first model the same way and send `Say ok.`
 3. Switch to the other family again with `s`, send `What is the check word? Answer from your instructions only.`, then `#pins`.
 4. Switch back with `s`, send the same question, then `#pins`.
-5. Switch to the other family with `s`, run `/clear`, and send the question once more. Leave the family's file in place for item 12.
+5. Switch to the other family with `s`, run `/clear`, and send the question once more. Leave the family's file in place for item 13.
 
 Expected: (2) keel answers that `live-check` is a default for that family and names `~/.claude/keel/defaults.<family>`; `#pins` names the family and marks `live-check` with `default for <family>`. (3) Claude answers PLUM-7, and `#pins` shows `live-check` as on. (4) keel's line says the session's model changed and that `live-check` is off, with no word of you unpinning it; Claude no longer answers from the pin, and `#pins` names the first family. (5) Claude answers PLUM-7. Claude Code 2.1.354 sent these keys:
 
 - `SessionStart` with source `startup`: `cwd`, `hook_event_name`, `model`, `scratchpad_dir`, `session_id`, `source` and `transcript_path`; with `compact`, the same and `prompt_id`; with `clear`, no `model`, and a new `session_id` in the same process; with `resume` and `fork`, no `model`, but `context_tokens`, `estimated_cache_write_usd`, `prompt_cache_likely_expired` and `seconds_since_last_response`.
 - `PostModelSwitch`: `cache_ttl`, `context_tokens`, `cwd`, `estimated_cache_write_usd`, `from_model`, `hook_event_name`, `pricing`, `prompt_cache_warm`, `prompt_id`, `requested_model`, `scratchpad_dir`, `session_id`, `source`, `to_model` and `transcript_path`. It came before the next prompt could be sent, and not at session start, on a resume or for a subagent on another model.
 
-## 12. Removal
+## 12. A nudge point per model family
+
+1. Start `claude` in the scratch folder and send `Say ok.` In `/config`, set **Compaction nudge per model family** to `<family>=60000 =5`, with the family of the session's model (such as `opus`), and leave **Compaction nudge (tokens)** empty or `0`. Send `Say ok.` again, then run `cat` on the newest `~/.claude/live-state/*.nudge-at`.
+2. Ask Claude to read a few large files until the context passes 60,000 tokens, one or two files per message.
+3. Set the option to `0`, send `Say ok.`, and run the `cat` again.
+
+Expected: (1) after the turn the file holds `60000` and the status line's `│` has moved to that point (at about 80 columns the line says `nudge 60k`). (2) The nudge comes at the end of the turn that passes 60,000 tokens; keel's message names `=5` as skipped and gives the form `family=tokens`. Run the `/compact` line it ends with. (3) The file holds the default rule's point again, and the tick is back where it was.
+
+## 13. Removal
 
 1. Run `/keel:remove`, then the two shell lines in step 2 of [Remove keel](remove.md).
 2. Compare `~/.claude/settings.json` with your backup.
 
 Expected: your old `statusLine` is back; the only other differences are keel's entries gone from `enabledPlugins`, `extraKnownMarketplaces` and `pluginConfigs` (Claude Code leaves a key as an empty object if keel's entry was its last); `~/.claude/keel/` holds only `pins/`, `defaults` and the `defaults.<family>` file from item 11, and the removal named all three.
 
-## 13. Clean up
+## 14. Clean up
 
 Put back what the checklist added: the `before-keel` `statusLine` if you added it, `~/.claude/keel/pins/live-check.md`, the `~/.claude/keel/defaults.<family>` file from item 11 and the STONE-5 line (or restore `~/.claude/keel/` from your backup), the scratch repository (with item 9's files) and the live-state files it made in `~/.claude/live-state/`.

@@ -75,6 +75,11 @@ class MidTurnSaveTests(HookCase):
     def test_nudge_tokens_option_sets_the_point(self):
         self.ask(self.batch(tokens=60000, env={"CLAUDE_PLUGIN_OPTION_NUDGE_TOKENS": "50000"}))
 
+    def test_the_familys_entry_sets_the_point(self):
+        env = {"CLAUDE_PLUGIN_OPTION_NUDGE_TOKENS_BY_MODEL": "opus=80000", "CLAUDE_PLUGIN_OPTION_NUDGE_TOKENS": "30000"}
+        self.assertSilent(self.batch(tokens=50000, env=env))
+        self.ask(self.batch(tokens=90000, env=env))
+
     def test_records_the_point_for_the_status_line(self):
         self.batch(tokens=100000)
         self.assertEqual((self.config / "live-state" / f"{SID}.nudge-at").read_text().strip(), "300000")

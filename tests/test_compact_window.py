@@ -3,7 +3,7 @@ import subprocess
 import sys
 import unittest
 
-from compact_support import HOOK, HookCase, usage_line
+from compact_support import HOOK, SID, HookCase, usage_line
 
 RUN_WITH_MANAGED = """import runpy, sys
 from pathlib import Path
@@ -109,6 +109,60 @@ class NudgeTokensZeroTests(WindowCase):
                     if value is not None:
                         case_env["CLAUDE_PLUGIN_OPTION_NUDGE_TOKENS"] = value
                     self.assertThreshold(expected, model=model, version=version, env=case_env)
+
+
+class FamilyPointTests(WindowCase):
+    BY_MODEL = "CLAUDE_PLUGIN_OPTION_NUDGE_TOKENS_BY_MODEL"
+    ALL = "CLAUDE_PLUGIN_OPTION_NUDGE_TOKENS"
+    SMALL_WINDOW = {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "200000"}
+
+    def message(self, entries, tokens=990000):
+        self.fallback.with_suffix(".nudged").unlink(missing_ok=True)
+        return self.decision(self.stop(tokens, env={self.BY_MODEL: entries}))["systemMessage"]
+
+    def test_the_familys_entry_sets_the_point_and_the_status_lines_tick(self):
+        self.assertThreshold(300000, env=dict(self.SMALL_WINDOW, **{self.BY_MODEL: "opus=300000"}))
+        self.assertEqual((self.config / "live-state" / f"{SID}.nudge-at").read_text().strip(), "300000")
+
+    def test_another_family_keeps_nudge_tokens_or_the_default_rule(self):
+        env = {self.BY_MODEL: "opus=250000 fable=200000"}
+        for model in ("claude-sonnet-5", "my-gateway-model", ""):
+            with self.subTest(model=model):
+                self.assertThreshold(30000, model=model, env=dict(env, **{self.ALL: "30000"}))
+        self.assertThreshold(300000, model="claude-sonnet-5", env=env)
+        self.assertThreshold(200000, model="claude-fable-5-2", env=env)
+
+    def test_an_entry_above_the_window_is_used_unchanged(self):
+        self.assertThreshold(500000, model="claude-opus-4-6", env={self.BY_MODEL: "opus=500000"})
+
+    def test_the_familys_entry_beats_nudge_tokens(self):
+        self.assertThreshold(80000, env={self.BY_MODEL: "opus=80000", self.ALL: "30000"})
+
+    def test_a_bad_entry_is_skipped_and_named_in_the_nudge(self):
+        entries = "opus=abc claude-opus-5-6=1 opus=80000 =5"
+        self.assertThreshold(80000, env={self.BY_MODEL: entries})
+        message = self.message(entries)
+        self.assertIn("nudge_tokens_by_model: opus=abc, claude-opus-5-6=1, =5.", message)
+        self.assertIn("family=tokens, such as opus=300000", message)
+        self.assertNotIn("opus=80000", message)
+
+    def test_each_kind_of_bad_entry_applies_nothing(self):
+        for bad in ("opus", "opus=", "opus=0", "opus=-5", "opus=1.5", "opus=300k", "Opus=5000", "opus=5000=1", "0,",
+                    "opus=1234567890", "opus=" + "9" * 5000):
+            with self.subTest(bad=bad):
+                self.assertThreshold(300000, env={self.BY_MODEL: bad})
+                self.assertIn(f"nudge_tokens_by_model: {bad}.", self.message(bad))
+
+    def test_zero_alone_or_empty_means_no_entries_and_no_report(self):
+        for value in ("0", "  0 ", "", "  "):
+            with self.subTest(value=value):
+                self.assertThreshold(300000, env={self.BY_MODEL: value})
+                self.assertThreshold(30000, env={self.BY_MODEL: value, self.ALL: "30000"})
+                self.assertNotIn("nudge_tokens_by_model", self.message(value))
+
+    def test_the_last_valid_entry_of_a_family_wins(self):
+        self.assertThreshold(80000, env={self.BY_MODEL: "opus=50000 opus=80000 opus=abc"})
+        self.assertNotIn("nudge_tokens_by_model", self.message("opus=50000 opus=80000"))
 
 
 class SettingsWindowTests(WindowCase):
