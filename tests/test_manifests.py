@@ -7,6 +7,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MARKETPLACE = os.path.join(ROOT, ".claude-plugin", "marketplace.json")
 PLUGIN_DIR = os.path.join(ROOT, "plugins", "keel")
 PLUGIN = os.path.join(PLUGIN_DIR, ".claude-plugin", "plugin.json")
+HOOKS = os.path.join(PLUGIN_DIR, "hooks", "hooks.json")
+SKILLS = os.path.join(PLUGIN_DIR, "skills")
 CHANGELOG = os.path.join(ROOT, "CHANGELOG.md")
 
 SWITCHES = ("statusline", "compaction", "pins")
@@ -84,6 +86,38 @@ class PluginTest(unittest.TestCase):
                 self.assertTrue(option["title"])
                 self.assertTrue(option["description"])
                 self.assertFalse(option.get("sensitive", False))
+
+
+class HooksTest(unittest.TestCase):
+    def test_a_prompt_runs_the_compaction_hook_and_the_pin_hook(self):
+        hooks = [hook for entry in load(HOOKS)["hooks"]["UserPromptSubmit"] for hook in entry["hooks"]]
+        self.assertEqual(hooks, [
+            {"type": "command", "command": 'python3 "${CLAUDE_PLUGIN_ROOT}/hooks/compact.py" UserPromptSubmit || true',
+             "timeout": 10},
+            {"type": "command", "command": 'python3 "${CLAUDE_PLUGIN_ROOT}/hooks/pin.py" || true', "timeout": 10}])
+
+
+class SkillsTest(unittest.TestCase):
+    def read(self, name):
+        with open(os.path.join(SKILLS, name, "SKILL.md"), encoding="utf-8") as f:
+            _, front, body = f.read().split("---\n", 2)
+        return dict(line.split(": ", 1) for line in front.splitlines()), body
+
+    def test_only_the_user_runs_the_skills_and_each_has_a_menu_description(self):
+        self.assertEqual(sorted(os.listdir(SKILLS)), ["compact", "remove", "setup"])
+        for name in os.listdir(SKILLS):
+            with self.subTest(name):
+                front, _ = self.read(name)
+                self.assertTrue(front["description"])
+                self.assertNotIn(": ", front["description"], "an unquoted ': ' breaks the YAML value")
+                self.assertEqual(front["disable-model-invocation"], "true")
+
+    def test_the_compact_skill_takes_a_focus_and_runs_no_command(self):
+        front, body = self.read("compact")
+        self.assertEqual(front["argument-hint"], '"[focus]"')
+        self.assertNotIn("allowed-tools", front)
+        self.assertNotIn("!`", body)
+        self.assertIn("`keel's answer to /keel:compact:`", body)
 
 
 if __name__ == "__main__":

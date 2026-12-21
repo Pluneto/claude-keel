@@ -57,10 +57,21 @@ STATE_FILE_TEXT = ("the live-state file {path} (create it, and its folder, if mi
                    "facts: the user's rules from this chat, open questions, the current step and the next action. Only "
                    "its first 9,000 characters come back after the compaction: put the facts you act on first.{pins}")
 
-STOP_TEXT = """\
-Context is {tokens} tokens: compact now, at this turn boundary. Do these in order and nothing else:
+HAND_OVER_TEXT = """\
+compact now, at this turn boundary. Do these in order and nothing else:
 1. Write """ + STATE_FILE_TEXT + """
-2. Reply in one short message whose last line is exactly `/compact ` followed by a one-line focus (the plan or task, the current step, your next action), and end your turn there, with no further tool calls. {who_runs}"""
+2. Reply in one short message whose last line is exactly `/compact ` followed by {focus}, and end your turn there, with no further tool calls. {who_runs}"""
+FOCUS_OWN = "a one-line focus (the plan or task, the current step, your next action)"
+FOCUS_USER = "the user's focus, copied as it is and without these quotes: \"{focus}\""
+
+STOP_TEXT = "Context is {tokens} tokens: " + HAND_OVER_TEXT
+
+MANUAL_COMMAND = "/keel:compact"
+MANUAL_OPENING = f"keel's answer to {MANUAL_COMMAND}: "
+MANUAL_TEXT = MANUAL_OPENING + "the user asks you to " + HAND_OVER_TEXT
+MANUAL_OFF = MANUAL_OPENING + ("keel's compaction helper is switched off, so nothing is saved or compacted. Your whole "
+                               "reply is one or two sentences that tell the user so, and how to fix it: switch on "
+                               "**Compaction helper** in the keel rows of `/config`, then type `/keel:compact` again.")
 
 SAVE_TEXT = ("Context is {tokens} tokens: Claude Code can compact this conversation automatically before this turn "
              "ends. Before your next step, write " + STATE_FILE_TEXT + " Then carry on with your current step: do not "
@@ -121,10 +132,15 @@ def session_cwd(data):
     return cwd if isinstance(cwd, str) and cwd else os.getcwd()
 
 
-def state_paths(data):
+def main_session(data):
     session_id = data.get("session_id")
-    if data.get("agent_id") or not isinstance(session_id, str) or not SAFE_SESSION_ID.match(session_id):
+    return not data.get("agent_id") and isinstance(session_id, str) and bool(SAFE_SESSION_ID.match(session_id))
+
+
+def state_paths(data):
+    if not main_session(data):
         return None
+    session_id = data["session_id"]
     for directory in git_dirs(session_cwd(data)):
         state = directory / "live-state" / f"{session_id}.md"
         if state.is_file():
@@ -468,6 +484,26 @@ def session_file(data, suffix):
     return config_dir() / "live-state" / f"{data['session_id']}{suffix}"
 
 
+def discard(path):
+    try:
+        path.unlink()
+    except OSError:
+        return False
+    return True
+
+
+def prompt_id(data):
+    value = data.get("prompt_id")
+    return value if isinstance(value, str) else ""
+
+
+def manual_pending(data):
+    try:
+        return session_file(data, ".manual").read_text(encoding="utf-8") == prompt_id(data)
+    except (OSError, ValueError):
+        return False
+
+
 def recorded_window(data, model):
     try:
         text = session_file(data, ".window").read_text(encoding="utf-8").strip()
@@ -500,10 +536,7 @@ def record_point(data, point):
 
 
 def forget_point(data):
-    try:
-        session_file(data, ".nudge-at").unlink()
-    except OSError:
-        pass
+    discard(session_file(data, ".nudge-at"))
 
 
 def threshold(info, data):
@@ -545,11 +578,9 @@ def on_pre_compact(data, state, marker):
 def after_compaction(data, marker):
     if data.get("source", "compact") != "compact":
         return False
-    for done in (marker, marker.with_suffix(".queued"), session_file(data, ".saved"), session_file(data, ".trigger")):
-        try:
-            done.unlink()
-        except OSError:
-            pass
+    for done in (marker, marker.with_suffix(".queued"), session_file(data, ".saved"), session_file(data, ".trigger"),
+                 session_file(data, ".manual")):
+        discard(done)
     compacted = session_file(data, ".compacted")
     try:
         compacted.parent.mkdir(parents=True, exist_ok=True)
@@ -790,21 +821,60 @@ def auto_compact(data, state, marker):
     if not autotype_wanted():
         return
     line = last_compact_line(data)
-    if not claim(marker.with_suffix(".queued"), line or ""):
-        return
+    if claim(marker.with_suffix(".queued"), line or ""):
+        type_compaction(state, line)
+
+
+def type_compaction(state, line, since=0):
     pane = os.environ["TMUX_PANE"]
     claude = own_pane(pane) if line else None
     if claude is None:
         return
     third = state.read_text(encoding="utf-8", errors="replace").splitlines()[2:3] if state.is_file() else []
-    resume = [entry.strip() for entry in third] == ["Resume: yes"]
+    resume = [entry.strip() for entry in third] == ["Resume: yes"] and (mtime(state) or 0) >= since
     if not type_line(pane, line, claude) or not resume:
         return
     time.sleep(ENTER_DELAY)
     type_line(pane, RESUME_PROMPT, claude)
 
 
+def hand_over(text, state, focus, **fields):
+    return text.format(path=state, focus=focus, pins=STOP_PINS if option_on("CLAUDE_PLUGIN_OPTION_PINS") else "",
+                       who_runs=WHO_RUNS_AUTO if autotype_wanted() else WHO_RUNS_USER, **fields)
+
+
+def clean_focus(text):
+    kept = "".join(char for char in text if char.isspace() or unicodedata.category(char) not in UNTYPABLE)
+    return " ".join(kept.split())[:MAX_FOCUS_CHARS].strip()
+
+
+def on_user_prompt(data):
+    prompt = data.get("prompt")
+    if not main_session(data) or not isinstance(prompt, str):
+        return ""
+    manual = session_file(data, ".manual")
+    discard(manual)
+    words = prompt.split(None, 1)
+    if words[:1] != [MANUAL_COMMAND]:
+        return ""
+    if option_on("CLAUDE_PLUGIN_OPTION_COMPACTION"):
+        manual.parent.mkdir(parents=True, exist_ok=True)
+        manual.write_text(prompt_id(data), encoding="utf-8")
+        focus = clean_focus(" ".join(words[1:]))
+        text = hand_over(MANUAL_TEXT, state_paths(data)[0], FOCUS_USER.format(focus=focus) if focus else FOCUS_OWN)
+    else:
+        text = MANUAL_OFF
+    return json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": text}},
+                      ensure_ascii=False)
+
+
 def on_stop(data, state, marker):
+    if manual_pending(data):
+        manual = session_file(data, ".manual")
+        since = mtime(manual)
+        if discard(manual) and autotype_wanted():
+            type_compaction(state, last_compact_line(data), since)
+        return ""
     if data.get("stop_hook_active"):
         if marker.exists():
             auto_compact(data, state, marker)
@@ -826,17 +896,15 @@ def on_stop(data, state, marker):
     tokens = info["tokens"]
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_text(json.dumps({"tokens": tokens, "prompt_id": data.get("prompt_id")}), encoding="utf-8")
-    auto = autotype_wanted()
-    return json.dumps({"decision": "block",
-                       "reason": STOP_TEXT.format(tokens=tokens, path=state,
-                                                  pins=STOP_PINS if option_on("CLAUDE_PLUGIN_OPTION_PINS") else "",
-                                                  who_runs=WHO_RUNS_AUTO if auto else WHO_RUNS_USER),
-                       "systemMessage": (SYSTEM_MESSAGE_AUTO if auto else SYSTEM_MESSAGE_USER).format(tokens=tokens)})
+    return json.dumps({"decision": "block", "reason": hand_over(STOP_TEXT, state, FOCUS_OWN, tokens=tokens),
+                       "systemMessage": (SYSTEM_MESSAGE_AUTO if autotype_wanted()
+                                         else SYSTEM_MESSAGE_USER).format(tokens=tokens)})
 
 
 def handing_over(data, marker):
     prompt, nudge = data.get("prompt_id"), read_json(marker)
-    return isinstance(prompt, str) and isinstance(nudge, dict) and nudge.get("prompt_id") == prompt
+    return isinstance(prompt, str) and (manual_pending(data)
+                                        or isinstance(nudge, dict) and nudge.get("prompt_id") == prompt)
 
 
 def batch_tokens(data):
@@ -869,9 +937,7 @@ def wait_for_caller(data, transcript_path):
 
 
 def on_post_tool_batch(data):
-    session_id = data.get("session_id")
-    if (data.get("agent_id") or not isinstance(session_id, str) or not SAFE_SESSION_ID.match(session_id)
-            or not option_on("CLAUDE_PLUGIN_OPTION_COMPACTION")):
+    if not main_session(data) or not option_on("CLAUDE_PLUGIN_OPTION_COMPACTION"):
         return ""
     saved = session_file(data, ".saved")
     transcript = data.get("transcript_path")
@@ -909,6 +975,8 @@ def main(argv):
     event = data.get("hook_event_name") or (argv[1] if len(argv) > 1 else "")
     if event == "PostToolBatch":
         return on_post_tool_batch(data)
+    if event == "UserPromptSubmit":
+        return on_user_prompt(data)
     handler = HANDLERS.get(event) if isinstance(event, str) else None
     paths = state_paths(data) if handler else None
     if not paths:

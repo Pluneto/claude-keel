@@ -92,6 +92,23 @@ class BothHooks(HookCase):
         reason = self.decision(self.stop())["reason"]
         self.assertIn("Leave pinned instructions out of the file", reason)
 
+    def test_with_compaction_off_the_command_and_a_pin_from_the_prompt_before_both_reach_claude(self):
+        off = {"CLAUDE_PLUGIN_OPTION_COMPACTION": "false"}
+        compact_out, pin_out = self.both(self.payload("UserPromptSubmit", prompt="#pin review"), "UserPromptSubmit", off)
+        self.assertEqual(compact_out, "")
+        self.assertEqual(json.loads(pin_out)["decision"], "block")
+        compact_out, pin_out = self.both(self.payload("UserPromptSubmit", prompt="/keel:compact"), "UserPromptSubmit", off)
+        for out, needed in ((compact_out, "**Compaction helper** in the keel rows of `/config`"), (pin_out, REVIEW)):
+            answer = json.loads(out)
+            self.assertIn(needed, answer["hookSpecificOutput"]["additionalContext"])
+            for blocking in ("decision", "continue", "suppressOriginalPrompt"):
+                self.assertNotIn(blocking, answer)
+
+    def test_with_pins_off_the_command_says_nothing_about_pins(self):
+        out = self.run_hook(self.payload("UserPromptSubmit", prompt="/keel:compact"), "UserPromptSubmit", env=OFF)[1]
+        self.assertIn("/compact", out)
+        self.assertNotIn("pinned", out)
+
     def test_with_pins_off_the_compaction_rules_say_nothing_about_pins(self):
         compact_out, pin_out = self.both(self.payload("PreCompact", trigger="auto", custom_instructions=None),
                                          "PreCompact", env=OFF)
