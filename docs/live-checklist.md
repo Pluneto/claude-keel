@@ -1,10 +1,10 @@
 # Live checklist
 
-The checks CI cannot run, because they need a logged-in Claude Code. The maintainer runs them before a release, on macOS or Linux, in a Claude Code at least as new as the README's minimum. Write the date, the Claude Code version, the OS and each result (pass, or what happened) in the release PR.
+The checks CI cannot run, because they need a logged-in Claude Code. The maintainer runs them before a release, on macOS or Linux, in a Claude Code at least as new as the minimum in [Install keel](install.md#requirements). Write the date, the Claude Code version, the OS and each result (pass, or what happened) in the release PR.
 
 Before you start:
 
-- Use a logged-in Claude Code where keel is neither installed nor set up: run the README's removal first, or `export CLAUDE_CONFIG_DIR=<a fresh folder>` in every shell you use for this checklist (so `claude`, `claude plugin` and `claude-tmux` all see it), log in there, and read `~/.claude` below as that folder.
+- Use a logged-in Claude Code where keel is neither installed nor set up: run the removal in [Remove keel](remove.md) first, or `export CLAUDE_CONFIG_DIR=<a fresh folder>` in every shell you use for this checklist (so `claude`, `claude plugin` and `claude-tmux` all see it), log in there, and read `~/.claude` below as that folder.
 - If you have no `statusLine`, add `"statusLine": {"type": "command", "command": "echo before-keel", "padding": 1}` to `~/.claude/settings.json` (item 12 takes it out again).
 - Then back up `~/.claude/settings.json`, your rc files and `~/.claude/keel/` if it exists.
 - Have tmux 3.0 or later installed.
@@ -32,7 +32,7 @@ Expected: after the first message, two lines, as in the README's picture. Line 1
 2. Turn it on again. Then **Pins** off, and send `#pins` alone.
 3. Turn **Pins** on again. In another terminal run `claude plugin disable keel@keel`, then `/reload-plugins` in the session, and send a message. Then `claude plugin enable keel@keel` and `/reload-plugins`.
 
-Expected: (1) the status line becomes one dim `keel: keel's status line is off …` line with the next update. (2) Note whether the `/config` row applied at once or said `saved; /reload-plugins applies it`; once applied, `#pins` goes to Claude as an ordinary message and keel does not answer it. (3) After the disable and reload, the status line shows `keel: keel is disabled …`, `/keel:setup` is gone from the `/` menu, and pin lines get no answer; after enable and reload all three work again. If anything applied at another moment than the README says, fix the README.
+Expected: (1) the status line becomes one dim `keel: keel's status line is off …` line with the next update. (2) Note whether the `/config` row applied at once or said `saved; /reload-plugins applies it`; once applied, `#pins` goes to Claude as an ordinary message and keel does not answer it. (3) After the disable and reload, the status line shows `keel: keel is disabled …`, `/keel:setup` is gone from the `/` menu, and pin lines get no answer; after enable and reload all three work again. If anything applied at another moment than [What keel changes](what-it-changes.md#switch-parts-on-and-off) says, fix that page.
 
 ## 4. Three compactions with an ad-hoc, a named and a default pin
 
@@ -93,7 +93,7 @@ Expected: (3) keel nudges once; Claude writes `~/.claude/live-state/<session id>
 2. Start `claude` there and accept the folder's trust prompt. Type `hello`. Then run `/loop 1m say the time`, let it fire twice, and stop it. Then ask Claude to start a background subagent that only replies `done`, and wait for its report.
 3. Compare the logged JSON of the typed prompt with the others. Delete the hook file and the log afterwards.
 
-Expected: every input has the same keys, and none marks where a prompt came from. Claude Code 2.1.335 sent these eight: `cwd`, `hook_event_name`, `permission_mode`, `prompt`, `prompt_id`, `scratchpad_dir`, `session_id` and `transcript_path` (`scratchpad_dir` can be missing where scratchpads are off). Claude Code 2.1.354 sent the same eight. The `prompt` of `hello` is the plain text; the `/loop` prompt is its plain text too (`say the time`), the same shape as a typed one; the subagent's report starts with an `<agent-message from="…">` line, then a line starting `[Subagent`, and ends with a `</agent-message>` line. Record every key or shape that differs. If a key marks the origin, or a report arrives in another shape, open an issue: keel skips pin lines only inside the `<agent-message …>` block, and the README's security note says what still acts.
+Expected: every input has the same keys, and none marks where a prompt came from. Claude Code 2.1.335 sent these eight: `cwd`, `hook_event_name`, `permission_mode`, `prompt`, `prompt_id`, `scratchpad_dir`, `session_id` and `transcript_path` (`scratchpad_dir` can be missing where scratchpads are off). Claude Code 2.1.354 sent the same eight. The `prompt` of `hello` is the plain text; the `/loop` prompt is its plain text too (`say the time`), the same shape as a typed one; the subagent's report starts with an `<agent-message from="…">` line, then a line starting `[Subagent`, and ends with a `</agent-message>` line. Record every key or shape that differs. If a key marks the origin, or a report arrives in another shape, open an issue: keel skips pin lines only inside the `<agent-message …>` block, and the security note in [Pins](pins.md) says what still acts.
 
 ## 9. A save in the middle of a long turn, through auto-compactions
 
@@ -113,7 +113,7 @@ Expected: (1) the menu shows `/keel:compact` with its `[focus]` hint next to `/k
 
 ## 11. Removal
 
-1. Run `/keel:remove`, then the README's two shell lines.
+1. Run `/keel:remove`, then the two shell lines in step 2 of [Remove keel](remove.md).
 2. Compare `~/.claude/settings.json` with your backup.
 
 Expected: your old `statusLine` is back; the only other differences are keel's entries gone from `enabledPlugins`, `extraKnownMarketplaces` and `pluginConfigs` (Claude Code leaves a key as an empty object if keel's entry was its last); `~/.claude/keel/` holds only `pins/` and `defaults`.
