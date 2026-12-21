@@ -93,6 +93,8 @@ readme_section "$readme" Install | grep -q '`/keel:setup`' || fail "the README's
 check_cmd=$(skill_command "$plugin_src/skills/setup/SKILL.md" 1)
 setup_cmd=$(skill_command "$plugin_src/skills/setup/SKILL.md" 4)
 remove_cmd=$(skill_command "$plugin_src/skills/remove/SKILL.md" 1)
+manual_opening=$(sed -n "s/.*begins \`\(keel's answer to [^\`]*\)\`.*/\1/p" "$plugin_src/skills/compact/SKILL.md")
+[ -n "$manual_opening" ] || fail "the compact skill does not name the opening of the hook's answer"
 [ "$check_cmd" = '"${CLAUDE_PLUGIN_ROOT}/scripts/keel" check' ] || fail "the setup skill's step 1 runs '$check_cmd'"
 [ "$setup_cmd" = '"${CLAUDE_PLUGIN_ROOT}/scripts/keel" setup' ] || fail "the setup skill's step 4 runs '$setup_cmd'"
 [ "$remove_cmd" = '"${CLAUDE_PLUGIN_ROOT}/scripts/keel" remove' ] || fail "the remove skill's step 1 runs '$remove_cmd'"
@@ -215,6 +217,10 @@ stop_payload() {
 
 pins_payload() {
   printf '{"hook_event_name":"UserPromptSubmit","session_id":"%s","cwd":"%s","prompt":"#pins"}' "$1" "$work"
+}
+
+manual_payload() {
+  printf '{"hook_event_name":"UserPromptSubmit","session_id":"%s","cwd":"%s","prompt":"/keel:compact fix x"}' "$1" "$work"
 }
 
 keel_entries() {
@@ -430,11 +436,23 @@ printf '%s\n' '{"type":"assistant","isSidechain":false,"version":"2.1.334","mess
 configure '{"nudge_tokens":"30000","compaction":"false"}'
 out=$(stop_payload e2e-off | hook Stop compact.py)
 [ -z "$out" ] || fail "$label: the Stop hook nudged with compaction off: $out"
+grep -q '^disable-model-invocation: true$' "$install_path/skills/compact/SKILL.md" \
+  || fail "$label: the installed plugin has no user-only skill compact"
+out=$(manual_payload e2e-off | hook UserPromptSubmit compact.py)
+case $out in
+  *"$manual_opening"*'switched off'*) ;;
+  *) fail "$label: the installed hook did not say that compaction is off for /keel:compact: $out" ;;
+esac
 configure '{"compaction":"true"}'
 out=$(stop_payload e2e-on | hook Stop compact.py)
 case $out in
   *'"decision": "block"'*'/compact'*) ;;
   *) fail "$label: the Stop hook did not nudge at 50000 tokens with nudge_tokens 30000: $out" ;;
+esac
+out=$(manual_payload e2e-manual | hook UserPromptSubmit compact.py)
+case $out in
+  *"$manual_opening"*'/live-state/e2e-manual.md'*'/compact'*'fix x'*) ;;
+  *) fail "$label: the installed hook did not attach the hand-over for /keel:compact: $out" ;;
 esac
 configure '{"nudge_tokens":"0"}'
 [ "$(jq -c '.pluginConfigs["keel@keel"].options.nudge_tokens' "$config/settings.json")" = 0 ] \
