@@ -5,7 +5,7 @@ A plugin for Claude Code (and only Claude Code) that keeps long sessions steady:
 Opus 5.5 · high · /…/worktrees/feature-x · ⎇ worktree-feature-x (wt feature-x)
 ctx ██▌░░░░│░░ 25% 100k/400k │ 5h ███████▊░░ 77% left ↻ 2h10m │ week █████▉░░░░ 59% left ↻ Tue 16:33
 ```
-It needs Claude Code 2.1.292 or later, `jq`, `python3` and `git`, on macOS, Linux or WSL; `tmux` is optional. [Details and install commands](docs/install.md#requirements).
+It needs Claude Code 2.1.292 or later, `jq`, `python3` and `git`, on Linux or WSL; `tmux` is optional. [Details and install commands](docs/install.md#requirements).
 
 ## Install
 ```sh

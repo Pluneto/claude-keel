@@ -10,7 +10,7 @@ body:
     attributes:
       label: Operating system
       options:
-        - macOS
+        - macOS (not tested)
         - Linux
         - WSL
         - Other
@@ -20,7 +20,7 @@ body:
     id: os-version
     attributes:
       label: OS version and distribution
-      placeholder: macOS 15.5, Ubuntu 24.04, Debian 13 under WSL 2, ...
+      placeholder: Ubuntu 24.04, Debian 13 under WSL 2, ...
     validations:
       required: true
   - type: input
