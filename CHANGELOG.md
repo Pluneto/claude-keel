@@ -2,6 +2,16 @@
 
 All notable changes to keel are listed here. Versions follow [semver](https://semver.org/).
 
+## Unreleased
+
+### Fixed
+
+- keel no longer contradicts its own turn-end nudge. After the nudge asked Claude to save its state and end the turn with a `/compact` line, Claude's write of the live-state file set off the mid-turn check, which told Claude not to end the turn and not to write that line. Now the mid-turn check stays silent for the rest of the nudged turn, and that turn does not use up the one mid-turn save per compaction: if you ignore the nudge or interrupt Claude, a later long turn still gets it. This needs a Claude Code that sends hooks a `prompt_id` (checked on 2.1.354); on an older one the mid-turn check works as before.
+
+### Tests and CI
+
+- `tests/test_compact_midturn.py` has new tests for the mid-turn check around the nudge: silent during the nudged turn, one save in a later turn after an ignored nudge (with and without auto-typing), a save after an interrupted hand-over, and no change when `prompt_id` is missing or not a string.
+
 ## 1.1.0 - 2026-12-17
 
 ### After updating from 1.0.0

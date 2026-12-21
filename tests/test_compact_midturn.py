@@ -5,7 +5,10 @@ import threading
 import time
 import unittest
 
-from compact_support import SID, HookCase, live_state_dir, usage_line, write_state, write_transcript
+from compact_support import PANE, SID, HookCase, live_state_dir, usage_line, write_state, write_transcript
+
+NUDGED_PROMPT = "33333333-3333-3333-3333-333333333333"
+LATER_PROMPT = "44444444-4444-4444-4444-444444444444"
 
 
 class MidTurnSaveTests(HookCase):
@@ -112,6 +115,36 @@ class MidTurnSaveTests(HookCase):
     def test_without_a_transcript_says_nothing(self):
         payload = self.payload("PostToolBatch", tool_calls=[])
         self.assertSilent(self.run_hook(payload, "PostToolBatch"))
+
+    def test_during_the_hand_over_turn_it_stays_silent_and_keeps_the_ask(self):
+        self.decision(self.stop(tokens=310000, prompt_id=NUDGED_PROMPT))
+        self.assertSilent(self.batch(tokens=312000, prompt_id=NUDGED_PROMPT))
+        self.assertSilent(self.batch(tokens=314000, prompt_id=NUDGED_PROMPT))
+        self.ask(self.batch(tokens=320000, prompt_id=LATER_PROMPT))
+
+    def test_after_an_ignored_nudge_a_later_turn_is_asked_once(self):
+        typing = {"KEEL_AUTOTYPE": "1", "TMUX": "/tmp/keel-fake-tmux,1,0", "TMUX_PANE": PANE}
+        for name, env in (("typing not allowed", {}), ("typing allowed", typing)):
+            with self.subTest(name):
+                self.run_hook(self.payload("SessionStart", source="compact"))
+                self.decision(self.stop(tokens=310000, env=env, prompt_id=NUDGED_PROMPT))
+                end = self.payload("Stop", transcript_path=str(self.transcript), stop_hook_active=True,
+                                   last_assistant_message="Saved.\n/compact next: M2", prompt_id=NUDGED_PROMPT)
+                self.assertSilent(self.run_hook(end, "Stop", env=env, claude_parents=1))
+                self.assertEqual(self.submitted(), ["/compact next: M2"] if env else [])
+                self.ask(self.batch(tokens=320000, env=env, prompt_id=LATER_PROMPT))
+                self.assertSilent(self.batch(tokens=330000, env=env, prompt_id=LATER_PROMPT))
+
+    def test_after_an_interrupted_hand_over_a_new_turn_is_asked(self):
+        self.decision(self.stop(tokens=310000, prompt_id=NUDGED_PROMPT))
+        self.ask(self.batch(tokens=320000, prompt_id=LATER_PROMPT))
+
+    def test_without_a_usable_prompt_id_a_batch_after_the_nudge_is_asked(self):
+        for name, extra in (("missing", {}), ("null", {"prompt_id": None}), ("number", {"prompt_id": 7})):
+            with self.subTest(name):
+                self.run_hook(self.payload("SessionStart", source="compact"))
+                self.decision(self.stop(tokens=310000, **extra))
+                self.ask(self.batch(tokens=312000, **extra))
 
 
 class AutoCompactionNoteTests(HookCase):
