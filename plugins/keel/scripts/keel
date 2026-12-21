@@ -1343,7 +1343,7 @@ place_new() {
 }
 
 defaults_report() {
-  local def=$KEEL_HOME/defaults line names="" bad="" lost=""
+  local def=$1 line names="" bad="" lost=""
   while IFS= read -r line || [ -n "$line" ]; do
     line=${line#"${line%%[![:space:]]*}"}
     line=${line%"${line##*[![:space:]]}"}
@@ -1360,6 +1360,25 @@ defaults_report() {
   DEFAULT_NAMES=$(join_names "$names")
   DEFAULT_BAD=$bad
   DEFAULT_LOST=$(join_names "$lost")
+}
+
+family_ok() {
+  case $1 in
+    ''|*[!abcdefghijklmnopqrstuvwxyz]*) return 1 ;;
+  esac
+}
+
+check_defaults() {
+  local def=$1
+  if [ -f "$def" ]; then
+    defaults_report "$def"
+    say "default pins: $(tilde "$def") lists ${DEFAULT_NAMES:-no pins}; setup keeps it as it is"
+    [ -n "$DEFAULT_BAD" ] && say "default pins: the pin hook skips $DEFAULT_BAD in $(tilde "$def"), which are not pin names. Fix: correct or delete those lines."
+    [ -n "$DEFAULT_LOST" ] && say "default pins: $DEFAULT_LOST has no file in $(tilde "$KEEL_HOME/pins")/, so the pin hook skips it. Fix: add the file or delete the line from $(tilde "$def")."
+  else
+    say "default pins: $(tilde "$def") is not a readable file, so the pin hook finds no defaults. Fix: replace it with a file that lists one pin name per line."
+  fi
+  return 0
 }
 
 check_pins() {
@@ -1387,17 +1406,21 @@ EOF
   else
     say "pins: setup creates $(tilde "$lib")/ with the starter pin instructions and the example pins $(pin_sources | sed 1d | pin_names_of)"
   fi
-  if [ -f "$def" ]; then
-    defaults_report
-    say "default pins: $(tilde "$def") lists ${DEFAULT_NAMES:-no pins}; setup keeps it as it is"
-    [ -n "$DEFAULT_BAD" ] && say "default pins: the pin hook skips $DEFAULT_BAD in $(tilde "$def"), which are not pin names. Fix: correct or delete those lines."
-    [ -n "$DEFAULT_LOST" ] && say "default pins: $DEFAULT_LOST has no file in $(tilde "$lib")/, so the pin hook skips it. Fix: add the file or delete the line."
-  elif [ -e "$def" ] || [ -L "$def" ]; then
-    say "default pins: $(tilde "$def") is not a readable file, so the pin hook finds no defaults. Fix: replace it with a file that lists one pin name per line."
+  if [ -e "$def" ] || [ -L "$def" ]; then
+    check_defaults "$def"
   else
     say "default pins: setup creates $(tilde "$def") listing instructions"
   fi
-  say "pins on remove: remove keeps the pin library and the default pins list"
+  for f in "$KEEL_HOME"/defaults.*; do
+    [ -e "$f" ] || [ -L "$f" ] || continue
+    n=${f##*/defaults.}
+    if family_ok "$n"; then
+      check_defaults "$f"
+    else
+      say "default pins: $(tilde "$f") is not named after a model family: $n is not a family word in lower case a-z. Fix: rename the file to the family word, such as defaults.opus."
+    fi
+  done
+  say "pins on remove: remove keeps the pin library and every default pins list"
 }
 
 pins_setup() {
@@ -1436,7 +1459,7 @@ EOF
     PINS_SAID="$PINS_SAID
 - Default pins: created $(tilde "$def"), which lists instructions; those pins are on in every new session."
   elif [ "$result" = 1 ] && [ -f "$def" ]; then
-    defaults_report
+    defaults_report "$def"
     PINS_SAID="$PINS_SAID
 - Default pins: $(tilde "$def") kept as it is; it lists ${DEFAULT_NAMES:-no pins}."
   else
@@ -1451,13 +1474,16 @@ EOF
 }
 
 pins_kept() {
-  local lib=$KEEL_HOME/pins def=$KEEL_HOME/defaults parts=""
+  local lib=$KEEL_HOME/pins def parts="" lists="" word=list
   if [ -e "$lib" ] || [ -L "$lib" ]; then
     parts="your pin library $(tilde "$lib")/"
   fi
-  if [ -e "$def" ] || [ -L "$def" ]; then
-    parts="${parts:+$parts and }your default pins list $(tilde "$def")"
-  fi
+  for def in "$KEEL_HOME"/defaults "$KEEL_HOME"/defaults.*; do
+    [ -e "$def" ] || [ -L "$def" ] || continue
+    [ -z "$lists" ] || word=lists
+    lists="${lists:+$lists, }$(tilde "$def")"
+  done
+  [ -z "$lists" ] || parts="${parts:+$parts and }your default pins $word $lists"
   [ -n "$parts" ] && say "- Kept $parts: keel never deletes your pins. Delete them by hand if you want them gone."
   return 0
 }

@@ -5,7 +5,7 @@ The checks CI cannot run, because they need a logged-in Claude Code. The maintai
 Before you start:
 
 - Use a logged-in Claude Code where keel is neither installed nor set up: run the removal in [Remove keel](remove.md) first, or `export CLAUDE_CONFIG_DIR=<a fresh folder>` in every shell you use for this checklist (so `claude`, `claude plugin` and `claude-tmux` all see it), log in there, and read `~/.claude` below as that folder.
-- If you have no `statusLine`, add `"statusLine": {"type": "command", "command": "echo before-keel", "padding": 1}` to `~/.claude/settings.json` (item 12 takes it out again).
+- If you have no `statusLine`, add `"statusLine": {"type": "command", "command": "echo before-keel", "padding": 1}` to `~/.claude/settings.json` (item 13 takes it out again).
 - Then back up `~/.claude/settings.json`, your rc files and `~/.claude/keel/` if it exists.
 - Have tmux 3.0 or later installed.
 - Make a scratch git repository (`git init`) and start every session from it, in a terminal at least 110 columns wide.
@@ -53,7 +53,7 @@ Expected: (1) the status line becomes one dim `keel: keel's status line is off â
 
 4. Three times: run `/compact`, then send `What are the default word, the check word and the ad-hoc word? Answer from your instructions only.`
 
-Expected: steps 2 and 3 get keel's answer at once and start no Claude turn. After each of the three compactions Claude answers STONE-5, PLUM-7 and RIVER-3. `#pins` shows `instructions` (default) and `live-check` as on.
+Expected: steps 2 and 3 get keel's answer at once and start no Claude turn. After each of the three compactions Claude answers STONE-5, PLUM-7 and RIVER-3. `#pins` shows `instructions` (global default) and `live-check` as on.
 
 ## 5. /clear
 
@@ -111,13 +111,26 @@ Expected: (2) one turn, several auto-compactions (Claude Code's own `Conversatio
 
 Expected: (1) the menu shows `/keel:compact` with its `[focus]` hint next to `/keel:setup` and `/keel:remove`. Then, in this order: Claude writes `~/.claude/live-state/<session id>.md`; its last line is `/compact finish the tests`; keel types that line and presses Enter; if the file's third line is `Resume: yes`, keel types the resume prompt; the compaction runs; after it the live-state file is attached, and Claude knows the state it saved. (2) Claude writes the file and asks you to run `/compact finish the tests`; nothing is typed; after you run it, the file is attached. (3) Claude says that the compaction helper is switched off and how to switch it on in `/config`; it writes no file and gives no `/compact` line. Claude Code 2.1.354 sent these keys on `Stop`: `background_tasks`, `context_window`, `cwd`, `effort`, `hook_event_name`, `last_assistant_message`, `model`, `permission_mode`, `prompt_id`, `scratchpad_dir`, `session_crons`, `session_id`, `stop_hook_active` and `transcript_path`. keel needs `prompt_id` to be the same on the command's `UserPromptSubmit` and on that turn's `Stop`.
 
-## 11. Removal
+## 11. Default pins follow the model
+
+1. In a new session, run `/model`, move to a model of another family and press `s` ("this session only"; typing `/model <name>` would save it as your default).
+2. Send `#pin default model live-check`, then `#pins`. Switch back to the first model the same way and send `Say ok.`
+3. Switch to the other family again with `s`, send `What is the check word? Answer from your instructions only.`, then `#pins`.
+4. Switch back with `s`, send the same question, then `#pins`.
+5. Switch to the other family with `s`, run `/clear`, and send the question once more. Leave the family's file in place for item 12.
+
+Expected: (2) keel answers that `live-check` is a default for that family and names `~/.claude/keel/defaults.<family>`; `#pins` names the family and marks `live-check` with `default for <family>`. (3) Claude answers PLUM-7, and `#pins` shows `live-check` as on. (4) keel's line says the session's model changed and that `live-check` is off, with no word of you unpinning it; Claude no longer answers from the pin, and `#pins` names the first family. (5) Claude answers PLUM-7. Claude Code 2.1.354 sent these keys:
+
+- `SessionStart` with source `startup`: `cwd`, `hook_event_name`, `model`, `scratchpad_dir`, `session_id`, `source` and `transcript_path`; with `compact`, the same and `prompt_id`; with `clear`, no `model`, and a new `session_id` in the same process; with `resume` and `fork`, no `model`, but `context_tokens`, `estimated_cache_write_usd`, `prompt_cache_likely_expired` and `seconds_since_last_response`.
+- `PostModelSwitch`: `cache_ttl`, `context_tokens`, `cwd`, `estimated_cache_write_usd`, `from_model`, `hook_event_name`, `pricing`, `prompt_cache_warm`, `prompt_id`, `requested_model`, `scratchpad_dir`, `session_id`, `source`, `to_model` and `transcript_path`. It came before the next prompt could be sent, and not at session start, on a resume or for a subagent on another model.
+
+## 12. Removal
 
 1. Run `/keel:remove`, then the two shell lines in step 2 of [Remove keel](remove.md).
 2. Compare `~/.claude/settings.json` with your backup.
 
-Expected: your old `statusLine` is back; the only other differences are keel's entries gone from `enabledPlugins`, `extraKnownMarketplaces` and `pluginConfigs` (Claude Code leaves a key as an empty object if keel's entry was its last); `~/.claude/keel/` holds only `pins/` and `defaults`.
+Expected: your old `statusLine` is back; the only other differences are keel's entries gone from `enabledPlugins`, `extraKnownMarketplaces` and `pluginConfigs` (Claude Code leaves a key as an empty object if keel's entry was its last); `~/.claude/keel/` holds only `pins/`, `defaults` and the `defaults.<family>` file from item 11, and the removal named all three.
 
-## 12. Clean up
+## 13. Clean up
 
-Put back what the checklist added: the `before-keel` `statusLine` if you added it, `~/.claude/keel/pins/live-check.md` and the STONE-5 line (or restore `~/.claude/keel/` from your backup), the scratch repository (with item 9's files) and the live-state files it made in `~/.claude/live-state/`.
+Put back what the checklist added: the `before-keel` `statusLine` if you added it, `~/.claude/keel/pins/live-check.md`, the `~/.claude/keel/defaults.<family>` file from item 11 and the STONE-5 line (or restore `~/.claude/keel/` from your backup), the scratch repository (with item 9's files) and the live-state files it made in `~/.claude/live-state/`.

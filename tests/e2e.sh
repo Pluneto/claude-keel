@@ -220,6 +220,18 @@ pins_payload() {
   printf '{"hook_event_name":"UserPromptSubmit","session_id":"%s","cwd":"%s","prompt":"#pins"}' "$1" "$work"
 }
 
+model_payload() {
+  printf '{"hook_event_name":"%s","session_id":"%s","cwd":"%s","%s":"%s"}' "$1" "$2" "$work" "$3" "$4"
+}
+
+expect_family() {
+  out=$(pins_payload "$3" | hook UserPromptSubmit pin.py)
+  case $out in
+    *"on the $1 family"*) ;;
+    *) fail "$label: #pins did not name the $1 family after $2: $out" ;;
+  esac
+}
+
 manual_payload() {
   printf '{"hook_event_name":"UserPromptSubmit","session_id":"%s","cwd":"%s","prompt":"/keel:compact fix x"}' "$1" "$work"
 }
@@ -469,6 +481,14 @@ case $out in
   *'"decision": "block"'*'e2e-mine (off)'*'review (off)'*) ;;
   *) fail "$label: the pin hook did not list the library for #pins with pins on: $out" ;;
 esac
+[ -f "$install_path/hooks/model_family.py" ] || fail "$label: the installed hooks folder has no model_family.py"
+out=$(model_payload PostModelSwitch e2e-model to_model claude-opus-5-6 | hook PostModelSwitch pin.py)
+[ -z "$out" ] || fail "$label: the pin hook printed something on a model switch: $out"
+expect_family opus "a model switch" e2e-model
+out=$(model_payload Stop e2e-turn model claude-sonnet-5-6 | hook Stop pin.py)
+[ -z "$out" ] || fail "$label: the pin hook printed something at the end of a turn: $out"
+expect_family sonnet "the end of a turn" e2e-turn
+echo "e2e: $label: the installed pin hook learns the model from a switch and from the end of a turn"
 echo "e2e: $label: each part switched off and on again (disable, statusline, compaction, pins)"
 
 new_version="$version-e2e.1"
