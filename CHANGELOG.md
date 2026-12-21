@@ -22,6 +22,7 @@ All notable changes to keel are listed here. Versions follow [semver](https://se
 - A pin can now be both switched on by you and a default; `#unpin <name>` turns such a pin off, not only your own choice.
 - `#pins` calls a pin in `defaults` a `global default` (before: `default`).
 - When keel cannot write to the plugin's data folder, a session still starts with its default pins, and keel says which folder to make writable. Before, it attached nothing and said nothing.
+- keel no longer promises to work on macOS. It is built and tested on Linux and WSL; the code written for macOS stays, untested. CI now runs only the plugin validation and the end-to-end test on the minimum Claude Code version; shellcheck, the unit tests and the end-to-end test on the current Claude Code run locally before a merge.
 - The README is now a short start page: what keel is, the status line picture, install, remove and links. The full documentation moved to `docs/`: `install.md`, `what-it-changes.md` (with the options), `remove.md`, `status-line.md`, `pins.md`, `compaction.md`, `claude-tmux.md` (with the tmux settings) and `development.md` (with how to report a problem).
 
 ### Fixed

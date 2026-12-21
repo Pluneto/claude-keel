@@ -25,7 +25,7 @@ Every human user-type inherits these. Profiles never repeat them.
 ## UT-01 · Claude Code user
 
 **Rank:** 1
-**Description:** A developer on macOS, Linux or WSL who uses Claude Code daily and wants long sessions to stay steady without hand-made scripts.
+**Description:** A developer on Linux or WSL who uses Claude Code daily and wants long sessions to stay steady without hand-made scripts.
 **Goals:**
 - See context use and usage limits at a glance
 - Keep working through compaction without losing the task or its rules

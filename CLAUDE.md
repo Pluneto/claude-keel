@@ -7,7 +7,7 @@ Claude Code docs (https://code.claude.com/docs/en/) are the source for plugins, 
 ## Rules
 
 - **KISS:** POSIX sh or bash, `jq`, python3 standard library. No Node, no npm installer, no new dependency.
-- **Portable:** everything runs on macOS (`/bin/bash` 3.2, BSD tools, the stock locale, no `/proc`) and Linux/WSL. Native Windows is out of scope. In bash, brace a variable that stands right before a non-ASCII character (`"${name}…"`): bash 3.2 reads the character's first byte into the name.
+- **Platforms:** Linux and WSL. macOS is not tested and not promised: the code already written for it (`/bin/bash` 3.2, BSD tools, no `/proc`) stays, but nothing proves it any more, and no document may say that keel works there. Native Windows is out of scope. In bash, brace a variable that stands right before a non-ASCII character (`"${name}…"`): `tests/test_scripts.sh` checks it.
 - **Never lose user settings:** keel writes only the keys it owns, records their earlier values, and removal reverts only those, and only while they still hold keel's value. Hooks and the status line exit 0 on every error and never block a session.
 - **Public-safe content:** no personal paths, hostnames, session ids, tokens or real captures in code, fixtures, docs or commit messages. Fixtures are synthetic.
 - **Tests first** for setup and remove, the status line, the launcher, the pin message parser and the hook logic. Tests run in a throwaway `HOME` and their own tmux socket.
@@ -22,8 +22,8 @@ Claude Code docs (https://code.claude.com/docs/en/) are the source for plugins, 
 claude plugin validate ./plugins/keel --strict && claude plugin validate . --strict
 ```
 
-CI (`.github/workflows/ci.yml`) also runs shellcheck over every tracked file with a `#!/bin/bash` or `#!/bin/sh` line, the unit tests on `macos-latest` with the stock PATH, and the end-to-end test on the minimum Claude Code version. macOS bash 3.2 is proven only by that CI job.
+Also run shellcheck over every tracked file with a `#!/bin/bash` or `#!/bin/sh` line. CI (`.github/workflows/ci.yml`) runs only the plugin validation and the end-to-end test on the minimum Claude Code version, so the checks above run locally before every merge.
 
 ## Pull requests
 
-One topic per PR, with tests and the `CHANGELOG.md` entry in it, green CI on `ubuntu-latest`, `macos-latest` and the minimum-version job. The maintainer merges.
+One topic per PR, with tests and the `CHANGELOG.md` entry in it, the checks above passing locally and green CI (the minimum-version job). The maintainer merges.

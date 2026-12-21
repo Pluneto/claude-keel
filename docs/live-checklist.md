@@ -1,6 +1,6 @@
 # Live checklist
 
-The checks CI cannot run, because they need a logged-in Claude Code. The maintainer runs them before a release, on macOS or Linux, in a Claude Code at least as new as the minimum in [Install keel](install.md#requirements). Write the date, the Claude Code version, the OS and each result (pass, or what happened) in the release PR.
+The checks CI cannot run, because they need a logged-in Claude Code. The maintainer runs them before a release, on Linux or WSL, in a Claude Code at least as new as the minimum in [Install keel](install.md#requirements). Write the date, the Claude Code version, the OS and each result (pass, or what happened) in the release PR.
 
 Before you start:
 
