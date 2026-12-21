@@ -55,10 +55,12 @@ class ShippedPins(unittest.TestCase):
 
 class HookSource(unittest.TestCase):
     def test_the_hook_parses_as_python_3_9(self):
-        ast.parse(HOOK.read_text(encoding="utf-8"), feature_version=(3, 9))
+        for path in (HOOK, HOOK.parent / "model_family.py"):
+            ast.parse(path.read_text(encoding="utf-8"), feature_version=(3, 9))
 
     def test_the_hook_has_no_comments_or_docstrings(self):
-        lines = HOOK.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(lines[0], "#!/usr/bin/env python3")
-        self.assertEqual([n for n, line in enumerate(lines[1:], 2) if line.lstrip().startswith("#")], [])
-        self.assertNotIn('"""', "\n".join(lines))
+        self.assertEqual(HOOK.read_text(encoding="utf-8").splitlines()[0], "#!/usr/bin/env python3")
+        for path in (HOOK, HOOK.parent / "model_family.py"):
+            lines = path.read_text(encoding="utf-8").splitlines()
+            self.assertEqual([n for n, line in enumerate(lines[1:], 2) if line.lstrip().startswith("#")], [])
+            self.assertNotIn('"""', "\n".join(lines))

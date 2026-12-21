@@ -46,12 +46,15 @@ class Hook(unittest.TestCase):
         (folder / f"{name}.md").write_bytes(text.encode("utf-8"))
         return folder / f"{name}.md"
 
-    def write_defaults(self, *lines):
-        self.keel.mkdir(parents=True, exist_ok=True)
-        (self.keel / "defaults").write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+    def defaults_file(self, family=None):
+        return self.keel / ("defaults." + family if family else "defaults")
 
-    def defaults(self):
-        path = self.keel / "defaults"
+    def write_defaults(self, *lines, family=None):
+        self.keel.mkdir(parents=True, exist_ok=True)
+        self.defaults_file(family).write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+
+    def defaults(self, family=None):
+        path = self.defaults_file(family)
         return path.read_text(encoding="utf-8").split() if path.exists() else []
 
     def run_raw(self, stdin, env=None, args=None):
@@ -74,6 +77,14 @@ class Hook(unittest.TestCase):
     def start(self, source="startup", session_id=SID, env=None, **extra):
         return self.json_out(self.run_hook(dict({"hook_event_name": "SessionStart", "source": source,
                                                  "session_id": session_id}, **extra), env))
+
+    def switch(self, to_model, session_id=SID, env=None, **extra):
+        return self.run_hook(dict({"hook_event_name": "PostModelSwitch", "session_id": session_id,
+                                   "to_model": to_model, "source": "picker"}, **extra), env)
+
+    def stop(self, model=None, session_id=SID, env=None):
+        payload = {"hook_event_name": "Stop", "session_id": session_id, "stop_hook_active": False}
+        return self.run_hook(dict(payload, model=model) if model else payload, env)
 
     def compact(self, session_id=SID, env=None, **extra):
         return self.start("compact", session_id, env, **extra)

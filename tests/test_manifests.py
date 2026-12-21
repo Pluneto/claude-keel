@@ -96,6 +96,15 @@ class HooksTest(unittest.TestCase):
              "timeout": 10},
             {"type": "command", "command": 'python3 "${CLAUDE_PLUGIN_ROOT}/hooks/pin.py" || true', "timeout": 10}])
 
+    def test_a_turns_end_and_a_model_switch_run_the_pin_hook_too(self):
+        hooks = {event: [hook for entry in load(HOOKS)["hooks"][event] for hook in entry["hooks"]]
+                 for event in ("Stop", "PostModelSwitch")}
+        pin = {"type": "command", "command": 'python3 "${CLAUDE_PLUGIN_ROOT}/hooks/pin.py" || true', "timeout": 10}
+        self.assertEqual(hooks["Stop"], [
+            {"type": "command", "command": 'python3 "${CLAUDE_PLUGIN_ROOT}/hooks/compact.py" Stop || true',
+             "timeout": 10}, pin])
+        self.assertEqual(hooks["PostModelSwitch"], [pin])
+
 
 class SkillsTest(unittest.TestCase):
     def read(self, name):
