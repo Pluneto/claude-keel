@@ -1,8 +1,8 @@
 #!/bin/bash
 
 readme_section() {
-  awk -v want="## $2" '
-    /^## / { inside = ($0 == want); next }
+  awk -v want="$2" '
+    /^##? / { inside = ($0 == "# " want || $0 == "## " want); next }
     inside { print }
   ' "$1"
 }

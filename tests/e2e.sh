@@ -10,6 +10,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 . "$root/tests/readme.sh"
 plugin_src="$root/plugins/keel"
 readme="$root/README.md"
+remove_doc="$root/docs/remove.md"
 claude_bin=$(command -v claude) || fail "claude is not on PATH"
 for tool in git jq cmp cksum python3; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
@@ -70,24 +71,24 @@ if [ -z "$marketplace_at" ] || [ "${install_words[marketplace_at]:-}" != "$repo_
   fail "the README's install line does not name the marketplace $repo_slug (from plugin.json): $install_line"
 fi
 
-offline_line=$(readme_sh_block "$readme" "Remove keel" 1)
+offline_line=$(readme_sh_block "$remove_doc" "Remove keel" 1)
 case $offline_line in
   [~]/.claude/keel/remove.sh) ;;
-  *) fail "the first sh block under '## Remove keel' is '$offline_line', expected the path of remove.sh in ~/.claude/keel" ;;
+  *) fail "the first sh block in docs/remove.md is '$offline_line', expected the path of remove.sh in ~/.claude/keel" ;;
 esac
-cli_lines=$(readme_sh_block "$readme" "Remove keel" 2)
+cli_lines=$(readme_sh_block "$remove_doc" "Remove keel" 2)
 uninstall_line=$(printf '%s\n' "$cli_lines" | sed -n 1p)
 marketplace_line=$(printf '%s\n' "$cli_lines" | sed -n 2p)
 case "$(printf '%s\n' "$cli_lines" | wc -l | tr -d ' ')|$uninstall_line|$marketplace_line" in
   "2|claude plugin uninstall "*"|claude plugin marketplace remove "*) ;;
-  *) fail "the second sh block under '## Remove keel' is not 'claude plugin uninstall …' then 'claude plugin marketplace remove …': $cli_lines" ;;
+  *) fail "the second sh block in docs/remove.md is not 'claude plugin uninstall …' then 'claude plugin marketplace remove …': $cli_lines" ;;
 esac
-readme_section "$readme" "Remove keel" | grep -q '`/keel:remove`' || fail "the README's removal section does not name /keel:remove"
+readme_section "$remove_doc" "Remove keel" | grep -q '`/keel:remove`' || fail "docs/remove.md does not name /keel:remove"
 custom_offline='$CLAUDE_CONFIG_DIR/keel/remove.sh'
-readme_section "$readme" "Remove keel" | grep -qF "with \`CLAUDE_CONFIG_DIR\` set, it is \`\"$custom_offline\"\`" \
-  || fail "the README's removal section does not name $custom_offline for a set CLAUDE_CONFIG_DIR"
-readme_section "$readme" "Remove keel" | grep -qF "keep the marketplace if you added it for something else" \
-  || fail "the README's removal section no longer tells readers to keep a marketplace they added for something else, which the registered-marketplace runs rely on"
+readme_section "$remove_doc" "Remove keel" | grep -qF "with \`CLAUDE_CONFIG_DIR\` set, it is \`\"$custom_offline\"\`" \
+  || fail "docs/remove.md does not name $custom_offline for a set CLAUDE_CONFIG_DIR"
+readme_section "$remove_doc" "Remove keel" | grep -qF "keep the marketplace if you added it for something else" \
+  || fail "docs/remove.md no longer tells readers to keep a marketplace they added for something else, which the registered-marketplace runs rely on"
 readme_section "$readme" Install | grep -q '`/keel:setup`' || fail "the README's install section does not name /keel:setup"
 
 check_cmd=$(skill_command "$plugin_src/skills/setup/SKILL.md" 1)
@@ -124,7 +125,7 @@ mkdir -p "$work/home-version"
 claude_version=$(env -i HOME="$work/home-version" PATH="$PATH" DISABLE_AUTOUPDATER=1 "$claude_bin" --version 2>/dev/null | head -n 1)
 echo "e2e: $claude_version, keel $version"
 echo "e2e: install line from README.md: $install_line"
-echo "e2e: removal lines from README.md: /keel:remove ($remove_cmd) or $offline_line; $uninstall_line; $marketplace_line"
+echo "e2e: removal lines from docs/remove.md: /keel:remove ($remove_cmd) or $offline_line; $uninstall_line; $marketplace_line"
 
 fixture="$root/tests/fixtures/statusline/worktree.json"
 rendered="Opus 5.5 · high · feature-x · ⎇ worktree-feature-x
@@ -148,7 +149,7 @@ readme_cli() {
   read -r -a words <<EOF
 $1
 EOF
-  [ "${words[0]}" = claude ] || fail "$label: README line '$1' does not start with claude"
+  [ "${words[0]}" = claude ] || fail "$label: documented line '$1' does not start with claude"
   echo "e2e: $label: \$ $1"
   cli "${words[@]:1}"
 }
@@ -316,10 +317,10 @@ remove_first() {
   skill_run "$remove_cmd" || { cat "$work/keel.log" >&2; fail "$label: /keel:remove ($remove_cmd) failed"; }
   grep -q 'Kept your pin library' "$work/keel.log" || fail "$label: remove did not say where the pins are"
   grep -q "To finish removing keel: $uninstall_line, then $marketplace_line" "$work/keel.log" \
-    || fail "$label: remove did not print the README's next steps"
+    || fail "$label: remove did not print the next steps in docs/remove.md"
   readme_cli "$uninstall_line"
   [ "$2" = registered ] || readme_cli "$marketplace_line"
-  expect_start_state "/keel:remove, then the README's uninstall steps"
+  expect_start_state "/keel:remove, then the uninstall steps in docs/remove.md"
   expect_marketplace "$([ "$2" = registered ] && echo true || echo false)"
   echo "e2e: $label: PASS ($1, $2 marketplace)"
 }
