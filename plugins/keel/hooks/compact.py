@@ -9,6 +9,10 @@ import time
 import unicodedata
 from pathlib import Path
 
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from model_family import family_of
+
 MAX_INJECT_CHARS = 9500
 BUILD_LOG_LINES = 5
 BUILD_LOG_LINE_CHARS = 300
@@ -102,6 +106,8 @@ TMUX_TIMEOUT = 1
 MAX_ANCESTORS = 64
 SYSTEM_MESSAGE_USER = ("keel: context is {tokens} tokens. Claude is saving its state and ends its turn with a /compact "
                        "line: run it to compact before auto-compact cuts in mid-task.")
+BAD_ENTRIES = (" Skipped in the option nudge_tokens_by_model: {bad}. Fix: write each entry as family=tokens, such as "
+               "opus=300000.")
 
 
 def option_on(name):
@@ -539,8 +545,21 @@ def forget_point(data):
     discard(session_file(data, ".nudge-at"))
 
 
+def family_points():
+    entries = (os.environ.get("CLAUDE_PLUGIN_OPTION_NUDGE_TOKENS_BY_MODEL") or "").split()
+    points, bad = {}, []
+    for entry in entries if entries != ["0"] else []:
+        match = re.fullmatch(r"([a-z]+)=(0*[1-9][0-9]*)", entry)
+        if match:
+            points[match.group(1)] = int(match.group(2))
+        else:
+            bad.append(entry)
+    return points, bad
+
+
 def threshold(info, data):
-    configured = positive_int(os.environ.get("CLAUDE_PLUGIN_OPTION_NUDGE_TOKENS"))
+    configured = (family_points()[0].get(family_of(info["model"]))
+                  or positive_int(os.environ.get("CLAUDE_PLUGIN_OPTION_NUDGE_TOKENS")))
     if configured:
         return configured
     share = pct_override()
@@ -896,9 +915,12 @@ def on_stop(data, state, marker):
     tokens = info["tokens"]
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_text(json.dumps({"tokens": tokens, "prompt_id": data.get("prompt_id")}), encoding="utf-8")
+    message = (SYSTEM_MESSAGE_AUTO if autotype_wanted() else SYSTEM_MESSAGE_USER).format(tokens=tokens)
+    bad = family_points()[1]
+    if bad:
+        message += BAD_ENTRIES.format(bad=", ".join(bad))
     return json.dumps({"decision": "block", "reason": hand_over(STOP_TEXT, state, FOCUS_OWN, tokens=tokens),
-                       "systemMessage": (SYSTEM_MESSAGE_AUTO if autotype_wanted()
-                                         else SYSTEM_MESSAGE_USER).format(tokens=tokens)})
+                       "systemMessage": message})
 
 
 def handing_over(data, marker):

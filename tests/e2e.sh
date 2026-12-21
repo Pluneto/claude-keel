@@ -472,6 +472,19 @@ configure '{"nudge_tokens":"0"}'
   || fail "$label: claude plugin configure did not save nudge_tokens 0"
 out=$(stop_payload e2e-zero | hook Stop compact.py)
 [ -z "$out" ] || fail "$label: the Stop hook nudged at 50000 tokens with nudge_tokens 0, which should mean the default rule: $out"
+configure '{"nudge_tokens_by_model":"opus=40000 sonnet=60000"}'
+out=$(stop_payload e2e-family | hook Stop compact.py)
+case $out in
+  *'"decision": "block"'*'/compact'*) ;;
+  *) fail "$label: the Stop hook did not nudge at 50000 tokens with nudge_tokens_by_model opus=40000: $out" ;;
+esac
+point=$(cat "$config/live-state/e2e-family.nudge-at")
+[ "$point" = 40000 ] || fail "$label: the Stop hook recorded the nudge point '$point' for the status line, expected 40000"
+configure '{"nudge_tokens_by_model":"0"}'
+[ "$(jq -r '.pluginConfigs["keel@keel"].options.nudge_tokens_by_model' "$config/settings.json")" = 0 ] \
+  || fail "$label: claude plugin configure did not save nudge_tokens_by_model 0"
+out=$(stop_payload e2e-family-zero | hook Stop compact.py)
+[ -z "$out" ] || fail "$label: the Stop hook nudged at 50000 tokens with nudge_tokens_by_model 0, which should mean no entries: $out"
 configure '{"pins":"false"}'
 out=$(pins_payload e2e-pins-off | hook UserPromptSubmit pin.py)
 [ -z "$out" ] || fail "$label: the pin hook answered #pins with pins off: $out"

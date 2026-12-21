@@ -2,7 +2,7 @@
 
 Back to the [README](../README.md).
 
-Version 1.1.0: keel works with Claude Code only, on macOS, Linux and WSL.
+Version 1.2.0: keel works with Claude Code only, on macOS, Linux and WSL.
 
 ## Requirements
 

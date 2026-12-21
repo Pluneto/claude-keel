@@ -55,8 +55,8 @@ class PluginTest(unittest.TestCase):
             text = f.read()
         self.assertRegex(text, r"(?m)^## " + re.escape(self.data["version"]) + r"\b")
 
-    def test_exactly_the_four_options(self):
-        self.assertEqual(set(self.config), set(SWITCHES) | {"nudge_tokens"})
+    def test_exactly_the_five_options(self):
+        self.assertEqual(set(self.config), set(SWITCHES) | {"nudge_tokens", "nudge_tokens_by_model"})
 
     def test_switches_are_booleans_on_by_default(self):
         for key in SWITCHES:
@@ -79,6 +79,14 @@ class PluginTest(unittest.TestCase):
 
     def test_nudge_tokens_description_says_zero_is_the_way_back(self):
         self.assertTrue(self.config["nudge_tokens"]["description"].startswith("0 or empty: "))
+
+    def test_nudge_tokens_by_model_is_an_optional_string_with_zero_as_the_way_back(self):
+        option = self.config["nudge_tokens_by_model"]
+        self.assertEqual(option["type"], "string")
+        self.assertNotIn("default", option)
+        self.assertFalse(option.get("required", False))
+        self.assertIn("opus=300000", option["description"])
+        self.assertIn("0 alone: no entries", option["description"])
 
     def test_options_have_a_title_and_description(self):
         for key, option in self.config.items():
